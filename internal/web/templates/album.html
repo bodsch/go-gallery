@@ -1,13 +1,111 @@
 {{ define "album.html" }}
 {{ template "layout_start" . }}
 <h1>{{ .Album.Name }}</h1>
-<div class="grid">
-  {{- range .Items }}
-  <a class="card" href="/files/{{ $.Album.Key }}/{{ .RelPath }}" target="_blank" rel="noopener">
-    <img loading="lazy" src="/thumbs/{{ $.Album.Key }}/{{ .RelPath }}" alt="{{ .Name }}">
-    <div class="caption">{{ .Name }}</div>
-  </a>
-  {{- end }}
+
+<div class="toolbar">
+  <div class="muted">Seite {{ .Page }} • {{ .Total }} Bilder</div>
+  <div class="spacer"></div>
+  <div class="pager">
+    {{ if .HasPrev }}<a class="btn" href="{{ .PrevURL }}">« Zurück</a>{{ end }}
+    {{ if .HasNext }}<a class="btn" id="next-link" href="{{ .NextURL }}">Mehr »</a>{{ end }}
+  </div>
 </div>
+
+<div id="grid" class="grid">
+  {{ template "album_items.html" . }}
+</div>
+
+{{ if .HasNext }}
+<link rel="next" href="{{ .NextURL }}">
+
+<script>
+(function(){
+  const nextLink = document.getElementById('next-link');
+  const grid = document.getElementById('grid');
+  if (!nextLink || !grid) return;
+
+  let io, loading = false, started = false;
+
+async function loadNext(){
+  if (loading) return;
+  const href = nextLink.getAttribute('href');
+  if (!href) { stop(); return; }
+  loading = true;
+  try{
+    const url = new URL(href, window.location.href);
+    url.searchParams.set('fragment', '1');
+    const res = await fetch(url.toString(), {headers:{'X-Requested-With':'fetch'}});
+    if (!res.ok) return;
+
+    const html = await res.text();
+    const tmp = document.createElement('div');
+    tmp.innerHTML = html;
+
+    const newChildren = Array.from(tmp.children);
+    newChildren.forEach(n => grid.appendChild(n));
+
+    // Auf alle <img> warten
+    const imgs = newChildren.flatMap(n => Array.from(n.querySelectorAll("img")));
+    if (imgs.length > 0) {
+      try {
+        await Promise.all(imgs.map(img => img.decode ? img.decode() : new Promise(res => {
+          if (img.complete) res(); else img.onload = res;
+        })));
+      } catch(e) {
+        // decode kann fehlschlagen, nicht kritisch
+      }
+    }
+
+    // Scroll ans Ende des Grids, wenn Bilder fertig
+    if (grid.lastElementChild) {
+      grid.lastElementChild.scrollIntoView({behavior:"smooth", block:"end"});
+    }
+
+    // Nächste URL übernehmen
+    const next = res.headers.get('X-Next-URL');
+    const linkEl = document.querySelector('link[rel=next]');
+    if (next) {
+      nextLink.setAttribute('href', next);
+      if (linkEl) linkEl.setAttribute('href', next);
+    } else {
+      nextLink.remove();
+      if (linkEl) linkEl.remove();
+      stop();
+    }
+  } finally { loading = false; }
+}
+
+  function start(){
+    if (started) return;
+    started = true;
+    // Sentinel erst JETZT einfügen, damit nicht sofort intersected
+    const sentinel = document.createElement('div');
+    sentinel.id = 'sentinel';
+    grid.after(sentinel);
+    io = new IntersectionObserver((entries)=>{
+      if (entries.some(e => e.isIntersecting)) loadNext();
+    }, {rootMargin: '200px'});
+    io.observe(sentinel);
+    window.removeEventListener('scroll', onFirstScroll);
+  }
+
+  function stop(){ if (io) io.disconnect(); }
+
+  function onFirstScroll(){ start(); }
+
+  // Lazy erst nach dem ersten Scroll aktivieren
+  window.addEventListener('scroll', onFirstScroll, {once:true});
+
+  // Falls der Nutzer klickt, statt zu scrollen
+  nextLink.addEventListener('click', function(ev){
+    ev.preventDefault();
+    start();
+    loadNext();
+  });
+})();
+</script>
+
+{{ end }}
+
 {{ template "layout_end" . }}
 {{ end }}

@@ -5,67 +5,85 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 	"time"
 )
 
-type item struct {
+type Item struct {
 	Name    string
 	RelPath string
 }
 
-func listImages(root string) []item {
-	var it []item
-	_ = filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
-			return nil
-		}
-		ext := strings.ToLower(filepath.Ext(d.Name()))
-		switch ext {
-		case ".jpg", ".jpeg", ".png", ".gif", ".webp":
-		default:
-			return nil
-		}
-		rel, _ := filepath.Rel(root, path)
-		rel = filepath.ToSlash(rel)
-		it = append(it, item{Name: d.Name(), RelPath: rel})
-		return nil
-	})
-	sort.Slice(it, func(i, j int) bool { return strings.ToLower(it[i].Name) < strings.ToLower(it[j].Name) })
-	return it
+var imgExt = map[string]struct{}{
+	".jpg": {}, ".jpeg": {}, ".png": {}, ".gif": {}, ".webp": {}, ".tif": {}, ".tiff": {},
 }
 
-func firstSegment(s string) string {
-	if i := strings.IndexByte(s, '/'); i >= 0 {
-		return s[:i]
+// Nur flaches Verzeichnis scannen. Kein Decoding, kein Hashing.
+func listImages(root string) []Item {
+	entries, _ := os.ReadDir(root)
+	out := make([]Item, 0, len(entries))
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		name := e.Name()
+		ext := strings.ToLower(filepath.Ext(name))
+		if _, ok := imgExt[ext]; !ok {
+			continue
+		}
+		out = append(out, Item{
+			Name:    name,
+			RelPath: filepath.ToSlash(name),
+		})
 	}
-	return s
+	return out
 }
 
+// Path-Traversal verhindern und nur reguläre Dateien zulassen.
 func safeJoin(root, rel string) (string, bool) {
-	rel = strings.TrimPrefix(rel, "/")
-	clean := filepath.Clean(rel)
-	full := filepath.Join(root, clean)
+	rel = filepath.FromSlash(rel)
+	if strings.Contains(rel, "..") {
+		return "", false
+	}
+	full := filepath.Join(root, rel)
 	if !strings.HasPrefix(full, root) {
+		return "", false
+	}
+	fi, err := os.Stat(full)
+	if err != nil || !fi.Mode().IsRegular() {
 		return "", false
 	}
 	return full, true
 }
 
-func serveFile(w http.ResponseWriter, r *http.Request, path, ct string) {
+// Erstes Segment eines Pfads extrahieren (bis zum nächsten '/').
+func firstSegment(p string) string {
+	if i := strings.IndexByte(p, '/'); i >= 0 {
+		return p[:i]
+	}
+	return p
+}
+
+// Datei effizient senden. Content-Type optional vorgeben.
+func serveFile(w http.ResponseWriter, r *http.Request, path string, ct string) {
 	f, err := os.Open(path)
 	if err != nil {
 		http.NotFound(w, r)
 		return
 	}
 	defer f.Close()
+
 	if ct == "" {
 		ct = mime.TypeByExtension(strings.ToLower(filepath.Ext(path)))
-		if ct == "" {
-			ct = "application/octet-stream"
-		}
 	}
-	w.Header().Set("Content-Type", ct)
-	http.ServeContent(w, r, filepath.Base(path), time.Now(), f)
+	if ct != "" {
+		w.Header().Set("Content-Type", ct)
+	}
+
+	fi, err := f.Stat()
+	var mod time.Time
+	if err == nil {
+		mod = fi.ModTime()
+	}
+	http.ServeContent(w, r, filepath.Base(path), mod, f)
 }
