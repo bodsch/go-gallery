@@ -1,8 +1,6 @@
 package thumbs
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"image"
 	_ "image/gif"
 	"image/jpeg"
@@ -19,29 +17,28 @@ import (
 
 	"golang.org/x/image/draw"
 
+	"example.com/gallery/internal/cache"
 	"example.com/gallery/internal/logx"
 	"example.com/gallery/internal/metrics"
 )
 
 type Service struct {
-	root  string
-	cache string
-	maxW  int
-	maxH  int
-	jpgQ  int
+	root string
+	maxW int
+	maxH int
+	jpgQ int
 
-	// Singleflight pro Quelle
 	mu     sync.Mutex
 	builds map[string]*build
 
-	// Worker-Pool
 	once      sync.Once
 	workers   int
 	queue     chan string
 	activeMu  sync.Mutex
-	activeSet map[string]struct{} // dedupliziert gequeue-te Quellen
+	activeSet map[string]struct{}
 
-	log *logx.Logger
+	c *cache.Manager
+	l *logx.Logger
 }
 
 type build struct {
@@ -49,46 +46,48 @@ type build struct {
 	err error
 }
 
-// New erstellt den Service; startet Worker mit Default 8.
-func New(root string, maxW, maxH int) *Service {
-	cache := filepath.Join(root, ".thumbs")
-	_ = os.MkdirAll(cache, 0o755)
+func New(root string, cacheDir string, maxW, maxH int) *Service {
+	cm := cache.New(cacheDir)
 	s := &Service{
-		root:      root,
-		cache:     cache,
+		root:      filepath.Clean(root),
 		maxW:      maxW,
 		maxH:      maxH,
 		jpgQ:      82,
 		builds:    make(map[string]*build),
 		workers:   8,
 		activeSet: make(map[string]struct{}),
-		log:       logx.Module("thumbs"),
+		c:         cm,
+		l:         logx.Module("thumbs"),
 	}
 	s.startWorkers()
 	return s
 }
 
-// SetWorkers passt die Parallelität an.
 func (s *Service) SetWorkers(n int) {
 	if n < 1 {
 		n = 1
 	}
 	s.workers = n
-	// bewusst kein Live-Resize der Goroutinen; für Einfachheit nur beim Init nutzen
 }
+func (s *Service) EnableJanitor(ttl time.Duration, maxBytes int64, every time.Duration) {
+	s.c.EnableJanitor(ttl, maxBytes, every)
+}
+func (s *Service) Cache() *cache.Manager { return s.c }
 
 func (s *Service) startWorkers() {
 	s.once.Do(func() {
 		s.queue = make(chan string, 1024)
 		for i := 0; i < s.workers; i++ {
-			go s.worker()
+			go s.worker(i)
 		}
 	})
 }
-
-func (s *Service) worker() {
+func (s *Service) worker(id int) {
 	for src := range s.queue {
-		b := s.ensureBuild(src)
+		if s.l.Enabled(logx.Debug) {
+			s.l.Debugf(`worker=%d picked src=%q`, id, src)
+		}
+		b := s.ensureBuild(id, src)
 		b.wg.Wait()
 		s.activeMu.Lock()
 		delete(s.activeSet, src)
@@ -97,21 +96,18 @@ func (s *Service) worker() {
 	}
 }
 
-// Schedule reiht eine Quelle zum asynchronen Build ein.
 func (s *Service) Schedule(srcAbs string) {
-	// nur Quellen unterhalb des Root zulassen
+	srcAbs = filepath.Clean(srcAbs)
 	if !strings.HasPrefix(srcAbs, s.root+string(os.PathSeparator)) && srcAbs != s.root {
-		if s.log.Enabled(logx.Debug) {
-			s.log.Debugf(`skip schedule outside root src=%q root=%q`, srcAbs, s.root)
+		if s.l.Enabled(logx.Debug) {
+			s.l.Debugf(`skip schedule outside root src=%q root=%q`, srcAbs, s.root)
 		}
 		return
 	}
-
-	// bereits fertig?
-	if fi, err := os.Stat(s.thumbPath(srcAbs)); err == nil && fi.Mode().IsRegular() {
+	thumb := s.c.PathFor(s.root, srcAbs)
+	if fi, ok := s.c.Has(thumb); ok && fi.Mode().IsRegular() {
 		return
 	}
-	// schon in Arbeit?
 	s.activeMu.Lock()
 	if _, ok := s.activeSet[srcAbs]; ok {
 		s.activeMu.Unlock()
@@ -120,56 +116,54 @@ func (s *Service) Schedule(srcAbs string) {
 	s.activeSet[srcAbs] = struct{}{}
 	metrics.SetThumbsBuilding(len(s.activeSet))
 	s.activeMu.Unlock()
-
+	if s.l.Enabled(logx.Debug) {
+		s.l.Debugf(`queued src=%q`, srcAbs)
+	}
 	select {
 	case s.queue <- srcAbs:
 	default:
-		// Queue voll → sofort singleflight-build starten
-		if s.log.Enabled(logx.Debug) {
-			s.log.Debugf("queue full, immediate build src=%q", srcAbs)
+		if s.l.Enabled(logx.Debug) {
+			s.l.Debugf(`queue full, immediate build src=%q`, srcAbs)
 		}
-		s.ensureBuild(srcAbs)
+		s.ensureBuild(-1, srcAbs)
 	}
 }
 
-// Serve liefert den Thumb; wenn er fehlt, baut singleflight und liefert danach aus.
 func (s *Service) Serve(w http.ResponseWriter, r *http.Request, srcAbs string) error {
-	if !strings.HasPrefix(srcAbs, s.root) {
+	srcAbs = filepath.Clean(srcAbs)
+	if !strings.HasPrefix(srcAbs, s.root+string(os.PathSeparator)) && srcAbs != s.root {
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return nil
 	}
-	thumb := s.thumbPath(srcAbs)
-
-	// Cache-Hit?
-	if fi, err := os.Stat(thumb); err == nil && fi.Mode().IsRegular() {
+	thumb := s.c.PathFor(s.root, srcAbs)
+	if fi, ok := s.c.Has(thumb); ok {
+		s.c.TouchIfOld(thumb)
 		metrics.ThumbHits.Inc()
-		s.serveFile(w, r, thumb, fi)
+		s.c.Serve(w, r, thumb, fi)
 		return nil
 	}
-
 	start := time.Now()
-	b := s.ensureBuild(srcAbs)
+	b := s.ensureBuild(-1, srcAbs)
 	b.wg.Wait()
 	if b.err != nil {
 		metrics.ThumbBuilds.WithLabelValues("error").Inc()
-		s.log.Warnf("build error src=%q err=%v", srcAbs, b.err)
+		s.l.Warnf(`on-demand build error src=%q err=%v`, srcAbs, b.err)
 		http.Error(w, "thumb error", http.StatusInternalServerError)
 		return b.err
 	}
 	metrics.ThumbBuilds.WithLabelValues("ok").Inc()
-	if s.log.Enabled(logx.Debug) {
-		s.log.Debugf("on-demand built src=%q dur=%s", srcAbs, time.Since(start))
+	if s.l.Enabled(logx.Debug) {
+		s.l.Debugf(`on-demand built src=%q dur=%s`, srcAbs, time.Since(start))
 	}
-
-	if fi, err := os.Stat(thumb); err == nil && fi.Mode().IsRegular() {
-		s.serveFile(w, r, thumb, fi)
+	if fi, ok := s.c.Has(thumb); ok {
+		s.c.Serve(w, r, thumb, fi)
 		return nil
 	}
 	http.NotFound(w, r)
 	return nil
 }
 
-func (s *Service) ensureBuild(srcAbs string) *build {
+func (s *Service) ensureBuild(workerID int, srcAbs string) *build {
 	s.mu.Lock()
 	if b, ok := s.builds[srcAbs]; ok {
 		s.mu.Unlock()
@@ -179,45 +173,29 @@ func (s *Service) ensureBuild(srcAbs string) *build {
 	b.wg.Add(1)
 	s.builds[srcAbs] = b
 	s.mu.Unlock()
-
 	go func() {
 		defer b.wg.Done()
-		if s.log.Enabled(logx.Debug) {
-			s.log.Debugf("build start src=%q", srcAbs)
+		if s.l.Enabled(logx.Debug) {
+			if workerID >= 0 {
+				s.l.Debugf(`worker=%d start src=%q`, workerID, srcAbs)
+			} else {
+				s.l.Debugf(`build start src=%q`, srcAbs)
+			}
 		}
 		err := s.doBuild(srcAbs)
 		s.mu.Lock()
 		delete(s.builds, srcAbs)
 		s.mu.Unlock()
 		b.err = err
-
-		if s.log.Enabled(logx.Debug) {
-			s.log.Debugf("build end   src=%q err=%v", srcAbs, err)
+		if s.l.Enabled(logx.Debug) {
+			if workerID >= 0 {
+				s.l.Debugf(`worker=%d end   src=%q err=%v`, workerID, srcAbs, err)
+			} else {
+				s.l.Debugf(`build end   src=%q err=%v`, srcAbs, err)
+			}
 		}
 	}()
-
 	return b
-}
-
-func (s *Service) thumbPath(srcAbs string) string {
-	h := sha256.Sum256([]byte(srcAbs))
-	name := hex.EncodeToString(h[:]) + ".jpg"
-	return filepath.Join(s.cache, name)
-}
-
-func (s *Service) serveFile(w http.ResponseWriter, r *http.Request, path string, fi os.FileInfo) {
-	f, err := os.Open(path)
-	if err != nil {
-		http.NotFound(w, r)
-		return
-	}
-	defer f.Close()
-
-	w.Header().Set("Content-Type", "image/jpeg")
-	w.Header().Set("Cache-Control", "public, max-age=604800, immutable")
-	w.Header().Set("Last-Modified", fi.ModTime().UTC().Format(http.TimeFormat))
-
-	http.ServeContent(w, r, filepath.Base(path), fi.ModTime(), f)
 }
 
 func (s *Service) doBuild(srcAbs string) error {
@@ -226,44 +204,30 @@ func (s *Service) doBuild(srcAbs string) error {
 		return err
 	}
 	defer in.Close()
-
 	img, _, err := image.Decode(in)
 	if err != nil {
 		return err
 	}
-
 	w := img.Bounds().Dx()
 	h := img.Bounds().Dy()
 	nw, nh := fit(w, h, s.maxW, s.maxH)
-
 	dst := image.NewRGBA(image.Rect(0, 0, nw, nh))
 	draw.CatmullRom.Scale(dst, dst.Bounds(), img, img.Bounds(), draw.Over, nil)
-
-	outPath := s.thumbPath(srcAbs)
+	outPath := s.c.PathFor(s.root, srcAbs)
 	tmp := outPath + ".tmp"
 	out, err := os.Create(tmp)
 	if err != nil {
 		return err
 	}
 	err = jpeg.Encode(out, dst, &jpeg.Options{Quality: s.jpgQ})
-	cerr := out.Close()
-	if err == nil {
+	if cerr := out.Close(); err == nil {
 		err = cerr
 	}
 	if err != nil {
 		_ = os.Remove(tmp)
 		return err
 	}
-	if err := os.Rename(tmp, outPath); err != nil {
-		_ = os.Remove(tmp)
-		return err
-	}
-
-	// Verifikation + Debug
-	if fi, statErr := os.Stat(outPath); statErr == nil && s.log != nil && s.log.Enabled(logx.Debug) {
-		s.log.Debugf(`thumb written path=%q size=%dB`, outPath, fi.Size())
-	}
-	return nil
+	return s.c.CommitTemp(tmp, outPath)
 }
 
 func fit(w, h, mw, mh int) (int, int) {
@@ -277,4 +241,88 @@ func fit(w, h, mw, mh int) (int, int) {
 		r = 1
 	}
 	return int(float64(w)*r + 0.5), int(float64(h)*r + 0.5)
+}
+
+// ---------------------- PREWARM ----------------------
+
+var imgExt = map[string]struct{}{
+	".jpg": {}, ".jpeg": {}, ".png": {}, ".gif": {}, ".webp": {}, ".tif": {}, ".tiff": {},
+}
+
+func (s *Service) PrewarmDirs(dirs []string, perAlbum, total int, recursive bool, delay time.Duration) {
+	if perAlbum <= 0 {
+		perAlbum = 24
+	}
+	go func() {
+		if delay > 0 {
+			time.Sleep(delay)
+		}
+		start := time.Now()
+		s.l.Infof("prewarm: start albums=%d per_album=%d total=%d recursive=%v", len(dirs), perAlbum, total, recursive)
+		enq := 0
+		for _, d := range dirs {
+			d = filepath.Clean(d)
+			if !strings.HasPrefix(d, s.root+string(os.PathSeparator)) && d != s.root {
+				if s.l.Enabled(logx.Debug) {
+					s.l.Debugf("prewarm: skip outside root dir=%q", d)
+				}
+				continue
+			}
+			n := s.prewarmOne(d, perAlbum, recursive)
+			enq += n
+			if total > 0 && enq >= total {
+				break
+			}
+		}
+		s.l.Infof("prewarm: done queued=%d dur=%s", enq, time.Since(start))
+	}()
+}
+
+func (s *Service) prewarmOne(dir string, per int, recursive bool) int {
+	count := 0
+	if !recursive {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			return 0
+		}
+		for _, e := range entries {
+			if e.IsDir() {
+				continue
+			}
+			ext := strings.ToLower(filepath.Ext(e.Name()))
+			if _, ok := imgExt[ext]; !ok {
+				continue
+			}
+			src := filepath.Join(dir, e.Name())
+			if fi, ok := s.c.Has(s.c.PathFor(s.root, src)); ok && fi.Mode().IsRegular() {
+				continue
+			}
+			s.Schedule(src)
+			count++
+			if count >= per {
+				break
+			}
+		}
+		return count
+	}
+	// recursive
+	_ = filepath.WalkDir(dir, func(p string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return nil
+		}
+		ext := strings.ToLower(filepath.Ext(p))
+		if _, ok := imgExt[ext]; !ok {
+			return nil
+		}
+		if fi, ok := s.c.Has(s.c.PathFor(s.root, p)); ok && fi.Mode().IsRegular() {
+			return nil
+		}
+		s.Schedule(p)
+		count++
+		if count >= per {
+			return filepath.SkipDir
+		}
+		return nil
+	})
+	return count
 }

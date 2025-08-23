@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -36,6 +37,9 @@ func main() {
 		Format:     cfg.Server.LogFormat,
 		TimeLayout: time.RFC3339,
 	})
+	logMain := logx.Module("main")
+	logMain.Infof("cfg thumbs: dir=%q ttl=%q max=%q every=%q",
+		cfg.Thumbs.Cache.Dir, cfg.Thumbs.Cache.TTL, cfg.Thumbs.Cache.MaxSize, cfg.Thumbs.JanitorInterval)
 
 	metrics.Init()
 	if cfg.Server.MetricsAddr != "" {
@@ -50,7 +54,32 @@ func main() {
 	}
 
 	albumRepo := albums.NewRepo(cfg.Albums)
-	thumbSvc := thumbs.New(cfg.Server.Root, 360, 360)
+
+	cacheDir := cfg.ResolveThumbCacheDir()
+	if cfg.Thumbs.Cache.Dir == "" {
+		logMain.Warnf("thumbs.cache.dir leer → Default %s", cacheDir)
+	} else {
+		logMain.Infof("thumbs.cache.dir konfiguriert: %s", cfg.Thumbs.Cache.Dir)
+	}
+
+	thumbSvc := thumbs.New(cfg.Server.Root, cacheDir, 360, 360)
+	metrics.SetCacheInfoDir(cacheDir)
+
+	ttl := cfg.ThumbTTL()
+	maxB := cfg.ThumbMaxBytes()
+	every := cfg.ThumbJanitorEvery()
+
+	if ttl > 0 || maxB > 0 {
+		thumbSvc.EnableJanitor(ttl, maxB, every)
+	}
+
+	if cfg.Thumbs.Prewarm.Enabled {
+		var dirs []string
+		for _, a := range cfg.Albums {
+			dirs = append(dirs, filepath.Join(cfg.Server.Root, a.Dir))
+		}
+		thumbSvc.PrewarmDirs(dirs, cfg.Thumbs.Prewarm.PerAlbum, cfg.Thumbs.Prewarm.Total, cfg.Thumbs.Prewarm.Recursive, cfg.PrewarmDelay())
+	}
 
 	var authenticator web.Authenticator
 	if cfg.LDAP.Addr != "" && cfg.LDAP.UserDNTemplate != "" {
@@ -70,6 +99,9 @@ func main() {
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 
+	// Klar sichtbares Startlog inkl. Cache-Pfad
+	logMain.Infof("gallery serving root=%s cache=%s addr=%s", cfg.Server.Root, cacheDir, cfg.Server.Addr)
+
 	// SIGHUP → Config neu laden und anwenden
 	go func() {
 		ch := make(chan os.Signal, 1)
@@ -77,11 +109,11 @@ func main() {
 		for range ch {
 			newCfg, err := config.Load(*cfgPath)
 			if err != nil {
-				log.Printf("reload: read: %v", err)
+				logMain.Errorf("reload: read: %v", err)
 				continue
 			}
 			if err := newCfg.Validate(); err != nil {
-				log.Printf("reload: validate: %v", err)
+				logMain.Errorf("reload: validate: %v", err)
 				continue
 			}
 
@@ -90,10 +122,10 @@ func main() {
 			// Alben ersetzen
 			web.ReplaceAlbums(albums.NewRepo(newCfg.Albums))
 
-			log.Printf("reload: applied")
+			logMain.Infof("reload: applied")
 		}
 	}()
 
-	log.Printf("gallery serving root=%s addr=%s", cfg.Server.Root, cfg.Server.Addr)
+	logMain.Infof("gallery serving root=%s addr=%s", cfg.Server.Root, cfg.Server.Addr)
 	log.Fatal(srv.ListenAndServe())
 }
