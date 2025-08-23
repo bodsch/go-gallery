@@ -4,6 +4,7 @@ import (
 	"flag"
 	"log"
 	"net/http"
+	"strings"
 	"time"
 
 	"example.com/gallery/internal/albums"
@@ -30,7 +31,9 @@ func main() {
 
 	var authenticator web.Authenticator
 	if cfg.LDAP.Addr != "" && cfg.LDAP.UserDNTemplate != "" {
-		authenticator = ldapauth.New(cfg.LDAP)
+		la := ldapauth.New(cfg.LDAP)
+		la.SetDebug(strings.EqualFold(cfg.Server.LogLevel, "debug")) // <- dbg an/aus
+		authenticator = la
 	} else {
 		authenticator = web.NoAuth{}
 	}

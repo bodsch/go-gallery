@@ -14,8 +14,28 @@ ldap:
   groups_attr: ""                  # optional, z.B. "memberOf"
   group_search:
     base_dn: "ou=groups,dc=example,dc=org"
-    filter_tpl: "(&(objectClass=posixGroup)(cn=*)(memberUid=%s))"
-    name_attr: "cn"
+    filter_tpl: "(&(objectClass=posixGroup)(|(memberUid=%s)(uniqueMember=cn=%s,ou=groups,dc=example,dc=org)))"
+    name_attr: "ou"
+  # # posix groups
+  # group_search:
+  #   base_dn: "ou=groups,dc=matrix,dc=lan"
+  #   filter_tpl: "(&(objectClass=posixGroup)(memberUid=%s))"
+  #   name_attr: "cn"
+  # # groupOfNames
+  # group_search:
+  #   base_dn: "ou=groups,dc=matrix,dc=lan"
+  #   filter_tpl: "(&(objectClass=groupOfNames)(member=%dn))"
+  #   name_attr: "cn"
+  # # groupOfUniqueNames
+  # group_search:
+  #   base_dn: "ou=groups,dc=matrix,dc=lan"
+  #   filter_tpl: "(&(objectClass=groupOfUniqueNames)(uniqueMember=%dn))"
+  #   name_attr: "cn"
+  # # Active Directory verschachtelt
+  # group_search:
+  #   base_dn: "dc=matrix,dc=lan"
+  #   filter_tpl: "(&(objectClass=group)(member:1.2.840.113556.1.4.1941:=%dn))"
+  #   name_attr: "cn"
 
 albums:
   - key: "urlaub24"

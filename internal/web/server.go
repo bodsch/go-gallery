@@ -67,6 +67,12 @@ func NewServer(cfg config.Config, auth Authenticator, albumRepo albums.Repo, thu
 		logDebug:    strings.EqualFold(cfg.Server.LogLevel, "debug"),
 	}
 
+	// LDAP Debug aktivieren, wenn möglich
+	/*
+		if la, ok := auth.(*ldapauth.LDAPAuth); ok {
+			la.SetDebug(s.logDebug)
+		}
+	*/
 	// static aus Embedded-FS
 	staticFS, _ := fs.Sub(uiFS, "static")
 	s.mux.Handle("/static/", http.StripPrefix("/static/", http.FileServer(http.FS(staticFS))))
@@ -124,39 +130,40 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	user, groups := s.sess.CurrentUser(r)
-	visible := make([]albums.Album, 0, len(s.alb.All()))
+
+	type albumVM struct {
+		Key    string
+		Name   string
+		Public bool
+		Locked bool // nicht sichtbar ohne Login/Gruppe
+	}
+	var vms []albumVM
 
 	for _, al := range s.alb.All() {
-		if albums.CanSee(user, groups, al) {
-			visible = append(visible, al)
-		}
+		locked := !albums.CanSee(user, groups, al)
+		vms = append(vms, albumVM{
+			Key: al.Key, Name: al.Name, Public: al.Public, Locked: locked,
+		})
 	}
-	sort.Slice(visible, func(i, j int) bool { return strings.ToLower(visible[i].Name) < strings.ToLower(visible[j].Name) })
+
+	sort.Slice(vms, func(i, j int) bool { return strings.ToLower(vms[i].Name) < strings.ToLower(vms[j].Name) })
 
 	if s.logDebug {
-		keys := make([]string, 0, len(visible))
-		for _, a := range visible {
-			keys = append(keys, a.Key)
+		keys := make([]string, 0, len(vms))
+		for _, vm := range vms {
+			keys = append(keys, vm.Key)
 		}
-		log.Printf("index: visible_albums=%d keys=%v hrefs(sample)=%v",
-			len(visible), keys, prefixHrefs(visible, 4))
+		log.Printf("index(list-all): albums=%v", keys)
 	}
-	/*
-		# if len(visible) == 1 {
-		# 	http.Redirect(w, r, "/album/"+visible[0].Key, http.StatusSeeOther)
-		# 	return
-		# }
-	*/
+
 	data := map[string]any{
 		"Title":       "Alben",
 		"SiteTitle":   s.cfg.Server.Title,
 		"User":        user,
-		"Albums":      visible,
+		"Albums":      vms,
 		"AuthEnabled": s.authEnabled,
 	}
-
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-
 	if err := s.tpl.ExecuteTemplate(w, "index.html", data); err != nil {
 		if s.logDebug {
 			log.Printf("render index.html: %v", err)
@@ -268,6 +275,9 @@ func (s *Server) handleThumbs(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
+	/*
+	 *
+	 */
 	switch r.Method {
 	case "GET":
 		user, _ := s.sess.CurrentUser(r)
@@ -277,15 +287,10 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 			"User":        user,
 			"Error":       "",
 			"AuthEnabled": s.authEnabled,
+			"Next":        r.URL.Query().Get("next"),
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-
-		if err := s.tpl.ExecuteTemplate(w, "login.html", data); err != nil {
-			if s.logDebug {
-				log.Printf("render login.html: %v", err)
-			}
-			http.Error(w, "template error", 500)
-		}
+		_ = s.tpl.ExecuteTemplate(w, "login.html", data)
 
 	case "POST":
 		if err := r.ParseForm(); err != nil {
@@ -294,7 +299,13 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		}
 		u := strings.TrimSpace(r.Form.Get("username"))
 		p := r.Form.Get("password")
+		next := r.Form.Get("next")
 		user, groups, err := s.auth.Authenticate(u, p)
+
+		if s.logDebug && err != nil {
+			log.Printf("login: auth error for user=%q: %v", u, err)
+		}
+
 		if err != nil || user == "" {
 			data := map[string]any{
 				"Title":       "Login",
@@ -302,6 +313,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 				"User":        "",
 				"Error":       "Ungültige Anmeldedaten",
 				"AuthEnabled": s.authEnabled,
+				"Next":        next,
 			}
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 
@@ -315,7 +327,13 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.sess.Set(w, r, Session{User: user, Groups: groups, Exp: time.Now().Add(24 * time.Hour).Unix()})
-		http.Redirect(w, r, "/", http.StatusSeeOther)
+
+		if next != "" {
+			http.Redirect(w, r, next, http.StatusSeeOther)
+		} else {
+			http.Redirect(w, r, "/", http.StatusSeeOther)
+		}
+
 	default:
 		http.Error(w, "method not allowed", 405)
 	}

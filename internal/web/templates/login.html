@@ -5,6 +5,7 @@
   {{ if .Error }}<div class="error">{{ .Error }}</div>{{ end }}
   <label>Nutzername <input name="username" autocomplete="username" required></label>
   <label>Passwort <input type="password" name="password" autocomplete="current-password" required></label>
+  {{ if .Next }}<input type="hidden" name="next" value="{{ .Next }}">{{ end }}
   <button type="submit">Login</button>
 </form>
 {{ template "layout_end" . }}

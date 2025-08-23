@@ -13,8 +13,8 @@ import (
 type Server struct {
 	Addr       string `yaml:"addr"`
 	Root       string `yaml:"root"`
-	Secret     string `yaml:"secret"`      // HMAC key for cookie
-	CookieName string `yaml:"cookie_name"` // default: gal_sess
+	Secret     string `yaml:"secret"`
+	CookieName string `yaml:"cookie_name"`
 	Title      string `yaml:"title"`
 	LogLevel   string `yaml:"log_level"` // "info" | "debug"
 }
@@ -26,12 +26,14 @@ type LDAPGroupSearch struct {
 }
 
 type LDAP struct {
-	Addr            string          `yaml:"addr"` // e.g. ldap://127.0.0.1:389
+	Addr            string          `yaml:"addr"` // ldap://host:389 oder ldaps://host:636
 	StartTLS        bool            `yaml:"starttls"`
 	InsecureSkipTLS bool            `yaml:"insecure_skip_verify"`
-	UserDNTemplate  string          `yaml:"user_dn_template"` // e.g. uid=%s,ou=people,dc=example,dc=org
-	GroupsAttr      string          `yaml:"groups_attr"`      // optional, e.g. memberOf
+	UserDNTemplate  string          `yaml:"user_dn_template"` // z.B. uid=%s,ou=users,dc=example,dc=org
+	GroupsAttr      string          `yaml:"groups_attr"`      // optional, z.B. memberOf
 	GroupSearch     LDAPGroupSearch `yaml:"group_search"`     // optional
+	BindDN          string          `yaml:"bind_dn"`          // optional: Service-Account
+	BindPassword    string          `yaml:"bind_password"`    // optional
 }
 
 type Album struct {
@@ -87,6 +89,7 @@ func (c *Config) Validate() error {
 	if c.Server.Secret == "" {
 		return errors.New("server.secret required")
 	}
+
 	seen := map[string]struct{}{}
 	for i, al := range c.Albums {
 		if al.Key == "" || al.Dir == "" || al.Name == "" {
