@@ -50,6 +50,27 @@ type Server struct {
 
 func NewServer(cfg config.Config, auth Authenticator, repo albumStore, thumbSvc *thumbs.Service) http.Handler {
 	sess := NewSessionManager(cfg.Server.Secret, cfg.Server.CookieName)
+	// Session-Optionen aus Config anwenden
+	opts := SessionOptions{
+		MaxAge:      cfg.SessionMaxAge(),
+		IdleTimeout: cfg.SessionIdle(),
+		RenewBefore: cfg.SessionRenew(),
+		RollingIdle: cfg.SessionRolling(),
+	}
+	// 0-Werte bedeuten: Manager-Defaults beibehalten
+	if opts.MaxAge > 0 || opts.IdleTimeout > 0 || opts.RenewBefore > 0 || !opts.RollingIdle {
+		// RollingIdle default ist true; wenn false konfiguriert → setzen
+		if opts.MaxAge == 0 {
+			opts.MaxAge = 24 * 60 * 60 * 1e9 // fallback 24h
+		}
+		if opts.IdleTimeout == 0 {
+			opts.IdleTimeout = 30 * 60 * 1e9 // fallback 30m
+		}
+		if opts.RenewBefore == 0 {
+			opts.RenewBefore = 5 * 60 * 1e9 // fallback 5m
+		}
+		sess.SetOptions(opts)
+	}
 
 	s := &Server{
 		cfg:         cfg,
@@ -88,10 +109,16 @@ func NewServer(cfg config.Config, auth Authenticator, repo albumStore, thumbSvc 
 
 	instance = s
 
-	// Middleware: Session ggf. refreshen, dann an mux weitergeben
+	// Middleware: Session ggf. refreshen vor dynamischen Routen
 	refreshMw := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p := r.URL.Path
-		if !(strings.HasPrefix(p, "/static/") || p == "/metrics" || p == "/favicon.ico" || p == "/login") {
+		switch {
+		case strings.HasPrefix(p, "/static/"),
+			p == "/metrics",
+			p == "/favicon.ico",
+			p == "/login":
+			// kein Refresh
+		default:
 			s.sess.MaybeRefresh(w, r)
 		}
 		s.mux.ServeHTTP(w, r)

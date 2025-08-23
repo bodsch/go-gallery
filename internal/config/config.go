@@ -13,10 +13,11 @@ import (
 )
 
 type Config struct {
-	Server Server  `yaml:"server"`
-	LDAP   LDAP    `yaml:"ldap"`
-	Albums []Album `yaml:"albums"`
-	Thumbs Thumbs  `yaml:"thumbnails"` // NEU
+	Server  Server  `yaml:"server"`
+	LDAP    LDAP    `yaml:"ldap"`
+	Albums  []Album `yaml:"albums"`
+	Thumbs  Thumbs  `yaml:"thumbnails"` // NEU
+	Session Session `yaml:"session"`    // NEU: Session-Optionen
 }
 
 type Server struct {
@@ -97,6 +98,14 @@ type Prewarm struct {
 	Total     int    `yaml:"total"`     // 0 → kein Limit
 	Recursive bool   `yaml:"recursive"`
 	Delay     string `yaml:"delay"` // z.B. "3s"
+}
+
+// NEU
+type Session struct {
+	MaxAge      string `yaml:"max_age"`      // z.B. "24h"
+	IdleTimeout string `yaml:"idle_timeout"` // z.B. "30m"
+	RenewBefore string `yaml:"renew_before"` // z.B. "5m"
+	RollingIdle bool   `yaml:"rolling_idle"` // default true
 }
 
 /* -------------------------------------------------------------------------- */
@@ -216,6 +225,31 @@ func (c *Config) PrewarmDelay() time.Duration {
 	}
 	return d
 }
+
+// ---------- Session Helpers ----------
+
+func (c *Config) SessionMaxAge() time.Duration {
+	if d, err := parseHumanDuration(c.Session.MaxAge); err == nil {
+		return d
+	}
+	return 0 // 0 → Manager-Default
+}
+
+func (c *Config) SessionIdle() time.Duration {
+	if d, err := parseHumanDuration(c.Session.IdleTimeout); err == nil {
+		return d
+	}
+	return 0
+}
+
+func (c *Config) SessionRenew() time.Duration {
+	if d, err := parseHumanDuration(c.Session.RenewBefore); err == nil {
+		return d
+	}
+	return 0
+}
+
+func (c *Config) SessionRolling() bool { return c.Session.RollingIdle }
 
 // ---- Parsing ----
 

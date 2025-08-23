@@ -13,25 +13,24 @@ import (
 type Session struct {
 	User   string   `json:"u"`
 	Groups []string `json:"g,omitempty"`
-	Iat    int64    `json:"iat"`            // issued-at (unix)
-	Exp    int64    `json:"exp"`            // absolute expiry (unix)
-	Last   int64    `json:"last,omitempty"` // last activity (unix)
+	Iat    int64    `json:"iat"`
+	Exp    int64    `json:"exp"`
+	Last   int64    `json:"last,omitempty"`
 }
 
 type SessionOptions struct {
-	MaxAge      time.Duration // absolute Lebenszeit, z.B. 24h
-	IdleTimeout time.Duration // Inaktivitäts-Timeout, z.B. 30m
-	RenewBefore time.Duration // Cookie frühzeitig erneuern, z.B. 5m vor Exp
-	RollingIdle bool          // bei Aktivität Last aktualisieren (Exp bleibt hart)
+	MaxAge      time.Duration
+	IdleTimeout time.Duration
+	RenewBefore time.Duration
+	RollingIdle bool
 }
 
 type SessionManager struct {
-	keys       [][]byte // keys[0] zum Signieren, rest akzeptiert für Rotation
+	keys       [][]byte
 	cookieName string
 	opts       SessionOptions
 }
 
-// Defaults: 24h MaxAge, 30m Idle, 5m Renew
 func NewSessionManager(secret, cookieName string) *SessionManager {
 	if cookieName == "" {
 		cookieName = "gal_sess"
@@ -48,16 +47,11 @@ func NewSessionManager(secret, cookieName string) *SessionManager {
 	}
 }
 
-func (m *SessionManager) SetOptions(o SessionOptions) {
-	// 0-Werte bedeuten „aus“
-	m.opts = o
-}
-
+func (m *SessionManager) SetOptions(o SessionOptions) { m.opts = o }
 func (m *SessionManager) AddAcceptKey(oldSecret string) {
-	if oldSecret == "" {
-		return
+	if oldSecret != "" {
+		m.keys = append(m.keys, []byte(oldSecret))
 	}
-	m.keys = append(m.keys, []byte(oldSecret))
 }
 
 func (m *SessionManager) Set(w http.ResponseWriter, r *http.Request, s Session) {
@@ -68,7 +62,6 @@ func (m *SessionManager) Set(w http.ResponseWriter, r *http.Request, s Session) 
 	if s.Exp == 0 && m.opts.MaxAge > 0 {
 		s.Exp = now + int64(m.opts.MaxAge.Seconds())
 	}
-	// bei Login immer Last setzen
 	s.Last = now
 	m.writeCookie(w, r, s)
 }
@@ -85,7 +78,6 @@ func (m *SessionManager) Clear(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// CurrentUser: nur lesen/prüfen. Keine Erneuerung.
 func (m *SessionManager) CurrentUser(r *http.Request) (string, []string) {
 	s, ok := m.readAndValidate(r)
 	if !ok {
@@ -94,29 +86,23 @@ func (m *SessionManager) CurrentUser(r *http.Request) (string, []string) {
 	return s.User, s.Groups
 }
 
-// MaybeRefresh: prüft und erneuert bei Bedarf das Cookie (Idle/RenewBefore).
 func (m *SessionManager) MaybeRefresh(w http.ResponseWriter, r *http.Request) (string, []string) {
 	s, ok := m.readAndValidate(r)
 	if !ok {
 		return "", nil
 	}
 	if m.shouldRenew(s) {
-		// Rolling Idle: Last aktualisieren, Exp bleibt als absolute Obergrenze.
 		now := time.Now().Unix()
 		if m.opts.RollingIdle && m.opts.IdleTimeout > 0 {
 			s.Last = now
 		}
-		// Frühzeitige Erneuerung: Exp NICHT hochsetzen → absolute Lebenszeit bleibt hart.
 		m.writeCookie(w, r, s)
 	}
 	return s.User, s.Groups
 }
 
-// --- intern ---
-
 func (m *SessionManager) readAndValidate(r *http.Request) (Session, bool) {
 	var zero Session
-
 	c, err := r.Cookie(m.cookieName)
 	if err != nil || c.Value == "" {
 		return zero, false
@@ -127,7 +113,6 @@ func (m *SessionManager) readAndValidate(r *http.Request) (Session, bool) {
 	}
 	raw := data[:len(data)-32]
 	sig := data[len(data)-32:]
-
 	if !m.verify(raw, sig) {
 		return zero, false
 	}
@@ -136,12 +121,9 @@ func (m *SessionManager) readAndValidate(r *http.Request) (Session, bool) {
 		return zero, false
 	}
 	now := time.Now().Unix()
-
-	// absolute Expiry
 	if s.Exp > 0 && now > s.Exp {
 		return zero, false
 	}
-	// Idle Timeout
 	if m.opts.IdleTimeout > 0 && s.Last > 0 && now-s.Last > int64(m.opts.IdleTimeout.Seconds()) {
 		return zero, false
 	}
@@ -150,15 +132,12 @@ func (m *SessionManager) readAndValidate(r *http.Request) (Session, bool) {
 
 func (m *SessionManager) shouldRenew(s Session) bool {
 	if m.opts.RenewBefore > 0 && s.Exp > 0 {
-		remain := time.Until(time.Unix(s.Exp, 0))
-		if remain <= m.opts.RenewBefore {
+		if time.Until(time.Unix(s.Exp, 0)) <= m.opts.RenewBefore {
 			return true
 		}
 	}
 	if m.opts.RollingIdle && m.opts.IdleTimeout > 0 {
-		// Erneuern, sobald > Hälfte der Idle-Zeit verbraucht ist
-		elapsed := time.Since(time.Unix(s.Last, 0))
-		if elapsed >= m.opts.IdleTimeout/2 {
+		if time.Since(time.Unix(s.Last, 0)) >= m.opts.IdleTimeout/2 {
 			return true
 		}
 	}
@@ -176,14 +155,12 @@ func (m *SessionManager) writeCookie(w http.ResponseWriter, r *http.Request, s S
 		HttpOnly: true,
 		SameSite: http.SameSiteLaxMode,
 		Secure:   isHTTPS(r),
-		// Browserseitige Haltbarkeit. Serverseitig gilt zusätzlich Exp/Idle.
-		MaxAge:  int(m.opts.MaxAge.Seconds()),
-		Expires: time.Now().Add(m.opts.MaxAge),
+		MaxAge:   int(m.opts.MaxAge.Seconds()),
+		Expires:  time.Now().Add(m.opts.MaxAge),
 	})
 }
 
 func (m *SessionManager) verify(raw, sig []byte) bool {
-	// Try primary + any old keys
 	for _, k := range m.keys {
 		if hmac.Equal(sig, sign(k, raw)) {
 			return true

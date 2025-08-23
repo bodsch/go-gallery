@@ -18,6 +18,18 @@ thumbnails:
     ttl: "12h"
     max_size: "10MiB"
   janitor_interval: "15m"
+  prewarm:
+    enabled: true
+    per_album: 24
+    total: 0
+    recursive: true
+    delay: "10s"
+
+session:
+  max_age: "12h"
+  idle_timeout: "45m"
+  renew_before: "10m"
+  rolling_idle: true
 
 ldap:
   addr: "ldap://127.0.0.1:389"    # glauth kompatibel
