@@ -87,7 +87,16 @@ func NewServer(cfg config.Config, auth Authenticator, repo albumStore, thumbSvc 
 	s.mux.HandleFunc("/debug/render/", s.debugRender)
 
 	instance = s
-	return s.mux
+
+	// Middleware: Session ggf. refreshen, dann an mux weitergeben
+	refreshMw := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p := r.URL.Path
+		if !(strings.HasPrefix(p, "/static/") || p == "/metrics" || p == "/favicon.ico" || p == "/login") {
+			s.sess.MaybeRefresh(w, r)
+		}
+		s.mux.ServeHTTP(w, r)
+	})
+	return refreshMw
 }
 
 func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
