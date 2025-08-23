@@ -82,12 +82,21 @@ type Album struct {
 type Thumbs struct {
 	Cache           ThumbCache `yaml:"cache"`
 	JanitorInterval string     `yaml:"janitor_interval"` // "15m"
+	Prewarm         Prewarm    `yaml:"prewarm"`
 }
 
 type ThumbCache struct {
 	Dir     string `yaml:"dir"`      // zentraler Cachepfad
 	TTL     string `yaml:"ttl"`      // "30d" | "720h"
 	MaxSize string `yaml:"max_size"` // "10GiB" | "500MB"
+}
+
+type Prewarm struct {
+	Enabled   bool   `yaml:"enabled"`
+	PerAlbum  int    `yaml:"per_album"` // 0 → Default 24
+	Total     int    `yaml:"total"`     // 0 → kein Limit
+	Recursive bool   `yaml:"recursive"`
+	Delay     string `yaml:"delay"` // z.B. "3s"
 }
 
 /* -------------------------------------------------------------------------- */
@@ -197,19 +206,17 @@ func (c *Config) ThumbJanitorEvery() time.Duration {
 	return d
 }
 
-/*
-func (c *Config) ResolveThumbCacheDir() string {
-	if c.Server.ThumbCacheDir != "" {
-		return c.Server.ThumbCacheDir
+func (c *Config) PrewarmDelay() time.Duration {
+	if strings.TrimSpace(c.Thumbs.Prewarm.Delay) == "" {
+		return 0
 	}
-	// Default: $XDG_CACHE_HOME/gallery/thumbs oder ~/.cache/gallery/thumbs
-	base := os.Getenv("XDG_CACHE_HOME")
-	if base == "" {
-		base = filepath.Join(os.Getenv("HOME"), ".cache")
+	d, err := time.ParseDuration(c.Thumbs.Prewarm.Delay)
+	if err != nil {
+		return 0
 	}
-	return filepath.Join(base, "gallery", "thumbs")
+	return d
 }
-*/
+
 // ---- Parsing ----
 
 func parseHumanDuration(s string) (time.Duration, error) {

@@ -69,11 +69,9 @@ func (s *Service) SetWorkers(n int) {
 	}
 	s.workers = n
 }
-
 func (s *Service) EnableJanitor(ttl time.Duration, maxBytes int64, every time.Duration) {
-	s.c.EnableJanitor(ttl, maxBytes, every) // läuft sofort einmal
+	s.c.EnableJanitor(ttl, maxBytes, every)
 }
-
 func (s *Service) Cache() *cache.Manager { return s.c }
 
 func (s *Service) startWorkers() {
@@ -84,7 +82,6 @@ func (s *Service) startWorkers() {
 		}
 	})
 }
-
 func (s *Service) worker(id int) {
 	for src := range s.queue {
 		if s.l.Enabled(logx.Debug) {
@@ -119,7 +116,6 @@ func (s *Service) Schedule(srcAbs string) {
 	s.activeSet[srcAbs] = struct{}{}
 	metrics.SetThumbsBuilding(len(s.activeSet))
 	s.activeMu.Unlock()
-
 	if s.l.Enabled(logx.Debug) {
 		s.l.Debugf(`queued src=%q`, srcAbs)
 	}
@@ -140,14 +136,12 @@ func (s *Service) Serve(w http.ResponseWriter, r *http.Request, srcAbs string) e
 		return nil
 	}
 	thumb := s.c.PathFor(s.root, srcAbs)
-
 	if fi, ok := s.c.Has(thumb); ok {
 		s.c.TouchIfOld(thumb)
 		metrics.ThumbHits.Inc()
 		s.c.Serve(w, r, thumb, fi)
 		return nil
 	}
-
 	start := time.Now()
 	b := s.ensureBuild(-1, srcAbs)
 	b.wg.Wait()
@@ -161,7 +155,6 @@ func (s *Service) Serve(w http.ResponseWriter, r *http.Request, srcAbs string) e
 	if s.l.Enabled(logx.Debug) {
 		s.l.Debugf(`on-demand built src=%q dur=%s`, srcAbs, time.Since(start))
 	}
-
 	if fi, ok := s.c.Has(thumb); ok {
 		s.c.Serve(w, r, thumb, fi)
 		return nil
@@ -180,7 +173,6 @@ func (s *Service) ensureBuild(workerID int, srcAbs string) *build {
 	b.wg.Add(1)
 	s.builds[srcAbs] = b
 	s.mu.Unlock()
-
 	go func() {
 		defer b.wg.Done()
 		if s.l.Enabled(logx.Debug) {
@@ -212,19 +204,15 @@ func (s *Service) doBuild(srcAbs string) error {
 		return err
 	}
 	defer in.Close()
-
 	img, _, err := image.Decode(in)
 	if err != nil {
 		return err
 	}
-
 	w := img.Bounds().Dx()
 	h := img.Bounds().Dy()
 	nw, nh := fit(w, h, s.maxW, s.maxH)
-
 	dst := image.NewRGBA(image.Rect(0, 0, nw, nh))
 	draw.CatmullRom.Scale(dst, dst.Bounds(), img, img.Bounds(), draw.Over, nil)
-
 	outPath := s.c.PathFor(s.root, srcAbs)
 	tmp := outPath + ".tmp"
 	out, err := os.Create(tmp)
@@ -253,4 +241,88 @@ func fit(w, h, mw, mh int) (int, int) {
 		r = 1
 	}
 	return int(float64(w)*r + 0.5), int(float64(h)*r + 0.5)
+}
+
+// ---------------------- PREWARM ----------------------
+
+var imgExt = map[string]struct{}{
+	".jpg": {}, ".jpeg": {}, ".png": {}, ".gif": {}, ".webp": {}, ".tif": {}, ".tiff": {},
+}
+
+func (s *Service) PrewarmDirs(dirs []string, perAlbum, total int, recursive bool, delay time.Duration) {
+	if perAlbum <= 0 {
+		perAlbum = 24
+	}
+	go func() {
+		if delay > 0 {
+			time.Sleep(delay)
+		}
+		start := time.Now()
+		s.l.Infof("prewarm: start albums=%d per_album=%d total=%d recursive=%v", len(dirs), perAlbum, total, recursive)
+		enq := 0
+		for _, d := range dirs {
+			d = filepath.Clean(d)
+			if !strings.HasPrefix(d, s.root+string(os.PathSeparator)) && d != s.root {
+				if s.l.Enabled(logx.Debug) {
+					s.l.Debugf("prewarm: skip outside root dir=%q", d)
+				}
+				continue
+			}
+			n := s.prewarmOne(d, perAlbum, recursive)
+			enq += n
+			if total > 0 && enq >= total {
+				break
+			}
+		}
+		s.l.Infof("prewarm: done queued=%d dur=%s", enq, time.Since(start))
+	}()
+}
+
+func (s *Service) prewarmOne(dir string, per int, recursive bool) int {
+	count := 0
+	if !recursive {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			return 0
+		}
+		for _, e := range entries {
+			if e.IsDir() {
+				continue
+			}
+			ext := strings.ToLower(filepath.Ext(e.Name()))
+			if _, ok := imgExt[ext]; !ok {
+				continue
+			}
+			src := filepath.Join(dir, e.Name())
+			if fi, ok := s.c.Has(s.c.PathFor(s.root, src)); ok && fi.Mode().IsRegular() {
+				continue
+			}
+			s.Schedule(src)
+			count++
+			if count >= per {
+				break
+			}
+		}
+		return count
+	}
+	// recursive
+	_ = filepath.WalkDir(dir, func(p string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return nil
+		}
+		ext := strings.ToLower(filepath.Ext(p))
+		if _, ok := imgExt[ext]; !ok {
+			return nil
+		}
+		if fi, ok := s.c.Has(s.c.PathFor(s.root, p)); ok && fi.Mode().IsRegular() {
+			return nil
+		}
+		s.Schedule(p)
+		count++
+		if count >= per {
+			return filepath.SkipDir
+		}
+		return nil
+	})
+	return count
 }

@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -70,6 +71,14 @@ func main() {
 
 	if ttl > 0 || maxB > 0 {
 		thumbSvc.EnableJanitor(ttl, maxB, every)
+	}
+
+	if cfg.Thumbs.Prewarm.Enabled {
+		var dirs []string
+		for _, a := range cfg.Albums {
+			dirs = append(dirs, filepath.Join(cfg.Server.Root, a.Dir))
+		}
+		thumbSvc.PrewarmDirs(dirs, cfg.Thumbs.Prewarm.PerAlbum, cfg.Thumbs.Prewarm.Total, cfg.Thumbs.Prewarm.Recursive, cfg.PrewarmDelay())
 	}
 
 	var authenticator web.Authenticator
