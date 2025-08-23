@@ -22,6 +22,8 @@ import (
 	"example.com/gallery/internal/thumbs"
 )
 
+var instance *Server
+
 //go:embed templates/* static/*
 var uiFS embed.FS
 
@@ -102,6 +104,7 @@ func NewServer(cfg config.Config, auth Authenticator, albumRepo albums.Repo, thu
 
 	s.mux.HandleFunc("/favicon.ico", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(204) })
 
+	instance = s
 	return s.logmw(s.mux)
 }
 
