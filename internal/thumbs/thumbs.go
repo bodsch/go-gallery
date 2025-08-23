@@ -1,150 +1,177 @@
 package thumbs
 
 import (
-	"bytes"
 	"crypto/sha256"
-	"encoding/base64"
+	"encoding/hex"
 	"image"
+	_ "image/gif"
 	"image/jpeg"
-	"mime"
+	_ "image/png"
+
+	_ "golang.org/x/image/tiff"
+	_ "golang.org/x/image/webp"
+
+	"golang.org/x/image/draw"
+
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"time"
-
-	_ "image/gif"
-	_ "image/png"
-
-	// webp decoder
-	_ "golang.org/x/image/webp"
 )
 
 type Service struct {
-	root       string
-	cacheDir   string
-	maxW, maxH int
-	mu         sync.Mutex
+	root  string
+	cache string
+	maxW  int
+	maxH  int
+
+	mu     sync.Mutex
+	builds map[string]*build // key: abs src path
 }
 
-func New(galleryRoot string, maxW, maxH int) *Service {
-	td := filepath.Join(galleryRoot, ".thumbs")
-	_ = os.MkdirAll(td, 0o755)
+type build struct {
+	wg  sync.WaitGroup
+	err error
+}
+
+func New(root string, maxW, maxH int) *Service {
+	cache := filepath.Join(root, ".thumbs")
+	_ = os.MkdirAll(cache, 0o755)
 	return &Service{
-		root:     galleryRoot,
-		cacheDir: td,
-		maxW:     maxW,
-		maxH:     maxH,
+		root:   root,
+		cache:  cache,
+		maxW:   maxW,
+		maxH:   maxH,
+		builds: make(map[string]*build),
 	}
 }
 
-func (s *Service) Serve(w http.ResponseWriter, r *http.Request, srcPath string) {
-	dst := filepath.Join(s.cacheDir, hashPath(srcPath)+".jpg")
+func (s *Service) Serve(w http.ResponseWriter, r *http.Request, srcAbs string) {
+	// prüfe, ob src innerhalb root liegt
+	if !strings.HasPrefix(srcAbs, s.root) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	thumb := s.thumbPath(srcAbs)
 
-	// use cached if fresh
-	if fresh(dst, srcPath) {
-		serveFile(w, r, dst, "image/jpeg")
+	// vorhanden? direkt senden
+	if fi, err := os.Stat(thumb); err == nil && fi.Mode().IsRegular() {
+		s.serveFile(w, r, thumb)
 		return
 	}
 
+	// Singleflight: parallele Anfragen bauen nur einmal
+	b := s.getOrCreateBuild(srcAbs)
+	b.wg.Wait()
+	if b.err != nil {
+		http.Error(w, "thumb error", http.StatusInternalServerError)
+		return
+	}
+
+	s.serveFile(w, r, thumb)
+}
+
+// getOrCreateBuild startet ggf. den Build in einem eigenen Goroutine.
+func (s *Service) getOrCreateBuild(srcAbs string) *build {
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	if b, ok := s.builds[srcAbs]; ok {
+		s.mu.Unlock()
+		return b
+	}
+	b := &build{}
+	b.wg.Add(1)
+	s.builds[srcAbs] = b
+	s.mu.Unlock()
 
-	if fresh(dst, srcPath) {
-		serveFile(w, r, dst, "image/jpeg")
-		return
-	}
+	go func() {
+		defer b.wg.Done()
+		b.err = s.build(srcAbs)
+		// Cleanup Eintrag, damit spätere Änderungen neu gebaut werden können
+		s.mu.Lock()
+		delete(s.builds, srcAbs)
+		s.mu.Unlock()
+	}()
 
-	img, _, err := loadImage(srcPath)
-	if err != nil {
-		http.NotFound(w, r)
-		return
-	}
-	thumb := resizeFit(img, s.maxW, s.maxH)
-	if err := saveJPEG(dst, thumb, 80); err != nil {
-		http.Error(w, "thumb cache write", 500)
-		return
-	}
-	serveFile(w, r, dst, "image/jpeg")
+	return b
 }
 
-func fresh(dst, src string) bool {
-	dstInfo, err1 := os.Stat(dst)
-	if err1 != nil {
-		return false
-	}
-	srcInfo, err2 := os.Stat(src)
-	if err2 != nil {
-		return false
-	}
-	return dstInfo.ModTime().After(srcInfo.ModTime())
+func (s *Service) thumbPath(srcAbs string) string {
+	h := sha256.Sum256([]byte(srcAbs))
+	name := hex.EncodeToString(h[:]) + ".jpg"
+	return filepath.Join(s.cache, name)
 }
 
-func hashPath(p string) string {
-	sum := sha256.Sum256([]byte(p))
-	return base64.RawURLEncoding.EncodeToString(sum[:])[:22]
-}
-
-func loadImage(path string) (image.Image, string, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, "", err
-	}
-	defer f.Close()
-	return image.Decode(f)
-}
-
-func saveJPEG(path string, img image.Image, quality int) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return err
-	}
-	var buf bytes.Buffer
-	if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: quality}); err != nil {
-		return err
-	}
-	return os.WriteFile(path, buf.Bytes(), 0o644)
-}
-
-func serveFile(w http.ResponseWriter, r *http.Request, path, ct string) {
+func (s *Service) serveFile(w http.ResponseWriter, r *http.Request, path string) {
 	f, err := os.Open(path)
 	if err != nil {
 		http.NotFound(w, r)
 		return
 	}
 	defer f.Close()
-	if ct == "" {
-		ct = mime.TypeByExtension(strings.ToLower(filepath.Ext(path)))
-		if ct == "" {
-			ct = "application/octet-stream"
-		}
-	}
-	w.Header().Set("Content-Type", ct)
-	http.ServeContent(w, r, filepath.Base(path), time.Now(), f)
+	w.Header().Set("Content-Type", "image/jpeg")
+	http.ServeContent(w, r, filepath.Base(path), fileModTime(f), f)
 }
 
-func resizeFit(src image.Image, maxW, maxH int) image.Image {
-	b := src.Bounds()
-	w := b.Dx()
-	h := b.Dy()
-	scaleW := float64(maxW) / float64(w)
-	scaleH := float64(maxH) / float64(h)
-	scale := scaleW
-	if scaleH < scale {
-		scale = scaleH
+func fileModTime(f *os.File) (mt time.Time) {
+	fi, err := f.Stat()
+	if err == nil {
+		mt = fi.ModTime()
 	}
-	if scale >= 1 {
-		return src
+	return
+}
+
+func (s *Service) build(srcAbs string) error {
+	// Quelle öffnen
+	in, err := os.Open(srcAbs)
+	if err != nil {
+		return err
 	}
-	nw := int(float64(w) * scale)
-	nh := int(float64(h) * scale)
+	defer in.Close()
+
+	// dekodieren
+	img, _, err := image.Decode(in)
+	if err != nil {
+		return err
+	}
+
+	// Zielgröße berechnen
+	w := img.Bounds().Dx()
+	h := img.Bounds().Dy()
+	nw, nh := fit(w, h, s.maxW, s.maxH)
+
+	// skalieren
 	dst := image.NewRGBA(image.Rect(0, 0, nw, nh))
-	for y := 0; y < nh; y++ {
-		for x := 0; x < nw; x++ {
-			sx := int(float64(x) / float64(nw) * float64(w))
-			sy := int(float64(y) / float64(nh) * float64(h))
-			dst.Set(x, y, src.At(sx, sy))
-		}
+	draw.CatmullRom.Scale(dst, dst.Bounds(), img, img.Bounds(), draw.Over, nil)
+
+	// schreiben
+	tmp := s.thumbPath(srcAbs) + ".tmp"
+	out, err := os.Create(tmp)
+	if err != nil {
+		return err
 	}
-	return dst
+	err = jpeg.Encode(out, dst, &jpeg.Options{Quality: 82})
+	cerr := out.Close()
+	if err == nil {
+		err = cerr
+	}
+	if err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return os.Rename(tmp, s.thumbPath(srcAbs))
+}
+
+func fit(w, h, mw, mh int) (int, int) {
+	rw := float64(mw) / float64(w)
+	rh := float64(mh) / float64(h)
+	r := rw
+	if rh < rw {
+		r = rh
+	}
+	if r > 1 {
+		r = 1
+	}
+	return int(float64(w)*r + 0.5), int(float64(h)*r + 0.5)
 }

@@ -1,0 +1,8 @@
+{{ define "album_items.html" }}
+  {{- range .Items }}
+  <a class="card" href="/files/{{ $.Album.Key }}/{{ .RelPath }}" target="_blank" rel="noopener">
+    <img loading="lazy" src="/thumbs/{{ $.Album.Key }}/{{ .RelPath }}" alt="{{ .Name }}">
+    <div class="caption">{{ .Name }}</div>
+  </a>
+  {{- end }}
+{{ end }}

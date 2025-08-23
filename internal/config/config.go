@@ -17,23 +17,24 @@ type Server struct {
 	CookieName string `yaml:"cookie_name"`
 	Title      string `yaml:"title"`
 	LogLevel   string `yaml:"log_level"` // "info" | "debug"
+	PerPage    int    `yaml:"per_page"`  // Standard-Bilder pro Seite
 }
 
 type LDAPGroupSearch struct {
 	BaseDN   string `yaml:"base_dn"`
-	FilterT  string `yaml:"filter_tpl"` // printf-like %s for username
+	FilterT  string `yaml:"filter_tpl"` // printf-like %s for username, %dn for user DN
 	NameAttr string `yaml:"name_attr"`
 }
 
 type LDAP struct {
-	Addr            string          `yaml:"addr"` // ldap://host:389 oder ldaps://host:636
+	Addr            string          `yaml:"addr"`
 	StartTLS        bool            `yaml:"starttls"`
 	InsecureSkipTLS bool            `yaml:"insecure_skip_verify"`
-	UserDNTemplate  string          `yaml:"user_dn_template"` // z.B. uid=%s,ou=users,dc=example,dc=org
-	GroupsAttr      string          `yaml:"groups_attr"`      // optional, z.B. memberOf
-	GroupSearch     LDAPGroupSearch `yaml:"group_search"`     // optional
-	BindDN          string          `yaml:"bind_dn"`          // optional: Service-Account
-	BindPassword    string          `yaml:"bind_password"`    // optional
+	UserDNTemplate  string          `yaml:"user_dn_template"`
+	GroupsAttr      string          `yaml:"groups_attr"`
+	GroupSearch     LDAPGroupSearch `yaml:"group_search"`
+	BindDN          string          `yaml:"bind_dn"`
+	BindPassword    string          `yaml:"bind_password"`
 }
 
 type Album struct {
@@ -76,6 +77,13 @@ func (c *Config) Validate() error {
 	if c.Server.LogLevel == "" {
 		c.Server.LogLevel = "info"
 	}
+	if c.Server.PerPage <= 0 {
+		c.Server.PerPage = 24
+	}
+	if c.Server.PerPage > 200 {
+		c.Server.PerPage = 200
+	}
+
 	if c.Server.Root == "" {
 		return errors.New("server.root required")
 	}
