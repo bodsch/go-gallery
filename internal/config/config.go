@@ -11,15 +11,16 @@ import (
 )
 
 type Server struct {
-	Addr        string `yaml:"addr"`
-	Root        string `yaml:"root"`
-	Secret      string `yaml:"secret"`
-	CookieName  string `yaml:"cookie_name"`
-	Title       string `yaml:"title"`
-	LogLevel    string `yaml:"log_level"`  // "info" | "debug" | "warn" | "error"
-	LogFormat   string `yaml:"log_format"` // "text" | "json"
-	PerPage     int    `yaml:"per_page"`
-	MetricsAddr string `yaml:"metrics_addr"` // z.B. ":9090"; leer = deaktiviert
+	Addr          string `yaml:"addr"`
+	Root          string `yaml:"root"`
+	Secret        string `yaml:"secret"`
+	CookieName    string `yaml:"cookie_name"`
+	Title         string `yaml:"title"`
+	LogLevel      string `yaml:"log_level"`  // "info" | "debug" | "warn" | "error"
+	LogFormat     string `yaml:"log_format"` // "text" | "json"
+	PerPage       int    `yaml:"per_page"`
+	MetricsAddr   string `yaml:"metrics_addr"`    // z.B. ":9090"; leer = deaktiviert
+	ThumbCacheDir string `yaml:"thumb_cache_dir"` // NEU: zentrales Cache-Verzeichnis
 }
 
 type LDAPGroupSearch struct {
@@ -117,4 +118,16 @@ func (c *Config) Validate() error {
 		}
 	}
 	return nil
+}
+
+func (c *Config) ResolveThumbCacheDir() string {
+	if c.Server.ThumbCacheDir != "" {
+		return c.Server.ThumbCacheDir
+	}
+	// Default: $XDG_CACHE_HOME/gallery/thumbs oder ~/.cache/gallery/thumbs
+	base := os.Getenv("XDG_CACHE_HOME")
+	if base == "" {
+		base = filepath.Join(os.Getenv("HOME"), ".cache")
+	}
+	return filepath.Join(base, "gallery", "thumbs")
 }

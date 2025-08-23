@@ -50,12 +50,17 @@ type build struct {
 }
 
 // New erstellt den Service; startet Worker mit Default 8.
-func New(root string, maxW, maxH int) *Service {
-	cache := filepath.Join(root, ".thumbs")
+func New(root string, cacheDir string, maxW, maxH int) *Service {
+	// Fallback: altes Verhalten .thumbs im Root
+	cache := cacheDir
+	if cache == "" {
+		cache = filepath.Join(root, ".thumbs")
+	}
 	_ = os.MkdirAll(cache, 0o755)
+
 	s := &Service{
-		root:      root,
-		cache:     cache,
+		root:      filepath.Clean(root),
+		cache:     filepath.Clean(cache),
 		maxW:      maxW,
 		maxH:      maxH,
 		jpgQ:      82,

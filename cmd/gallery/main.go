@@ -50,7 +50,7 @@ func main() {
 	}
 
 	albumRepo := albums.NewRepo(cfg.Albums)
-	thumbSvc := thumbs.New(cfg.Server.Root, 360, 360)
+	thumbSvc := thumbs.New(cfg.Server.Root, cfg.ResolveThumbCacheDir(), 360, 360)
 
 	var authenticator web.Authenticator
 	if cfg.LDAP.Addr != "" && cfg.LDAP.UserDNTemplate != "" {
