@@ -1,16 +1,10 @@
 package web
 
 import (
-	"embed"
 	"fmt"
 	"html/template"
-	"io/fs"
-	// "log"
-	"mime"
 	"net/http"
-	// "os"
 	"path/filepath"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -22,139 +16,135 @@ import (
 	"example.com/gallery/internal/thumbs"
 )
 
-var instance *Server
-
-//go:embed templates/* static/*
-var uiFS embed.FS
-
+// Auth
 type Authenticator interface {
-	Authenticate(username, password string) (user string, groups []string, err error)
+	Authenticate(username, password string) (string, []string, error)
 }
-
 type NoAuth struct{}
 
 func (NoAuth) Authenticate(username, password string) (string, []string, error) {
-	return "", nil, ErrAuthDisabled
+	return "", nil, fmt.Errorf("auth disabled")
 }
+
+// nur die Methoden, die wir wirklich nutzen
+type albumStore interface {
+	All() []albums.Album
+	Get(key string) (albums.Album, bool)
+}
+
+// singleton für Reload
+var instance *Server
 
 type Server struct {
 	cfg         config.Config
-	auth        Authenticator
-	alb         albums.Repo
-	thb         *thumbs.Service
-	tpl         *template.Template
+	alb         albumStore
 	sess        *SessionManager
-	mux         *http.ServeMux
+	auth        Authenticator
 	authEnabled bool
-	logDebug    bool
+	tpl         *template.Template
 	log         *logx.Logger
+
+	thumbs *thumbs.Service
+	mux    *http.ServeMux
 }
 
-func NewServer(cfg config.Config, auth Authenticator, albumRepo albums.Repo, thumbsSvc *thumbs.Service) http.Handler {
-
-	tpl := template.Must(template.New("root").ParseFS(
-		uiFS,
-		"templates/layout.html",
-		"templates/index.html",
-		"templates/album.html",
-		"templates/album_items.html",
-		"templates/login.html",
-	))
+func NewServer(cfg config.Config, auth Authenticator, repo albumStore, thumbSvc *thumbs.Service) http.Handler {
 	sess := NewSessionManager(cfg.Server.Secret, cfg.Server.CookieName)
 
 	s := &Server{
 		cfg:         cfg,
-		auth:        auth,
-		alb:         albumRepo,
-		thb:         thumbsSvc,
-		tpl:         tpl,
+		alb:         repo,
 		sess:        sess,
+		auth:        auth,
+		authEnabled: !(auth == nil || auth == (NoAuth{})),
+		log:         logx.Module("web"),
+		thumbs:      thumbSvc,
 		mux:         http.NewServeMux(),
-		authEnabled: !isNoAuth(auth),
-		// logDebug:    strings.EqualFold(cfg.Server.LogLevel, "debug"),
-		log: logx.Module("server"),
 	}
 
-	staticFS, _ := fs.Sub(uiFS, "static")
-	s.mux.Handle("/static/", http.StripPrefix("/static/", http.FileServer(http.FS(staticFS))))
+	// Templates
+	tpl := template.New("root")
+	tpl.Funcs(template.FuncMap{
+		"safe": func(s string) template.HTML { return template.HTML(s) },
+	})
+	t, err := tpl.ParseGlob(filepath.Join("internal/web/templates/*.html"))
+	if err != nil {
+		panic(err)
+	}
+	s.tpl = t
 
+	// Routen
+	s.mux.Handle("/static/", http.StripPrefix("/static/", http.FileServer(http.Dir("internal/web/static"))))
 	s.mux.HandleFunc("/", s.handleIndex)
 	s.mux.HandleFunc("/album/", s.handleAlbum)
-	s.mux.HandleFunc("/files/", s.handleFiles)
-	s.mux.HandleFunc("/thumbs/", s.handleThumbs)
 	s.mux.HandleFunc("/login", s.handleLogin)
 	s.mux.HandleFunc("/logout", s.handleLogout)
+	s.mux.HandleFunc("/thumbs/", s.handleThumbs)
+	s.mux.HandleFunc("/files/", s.handleFiles)
 
-	_ = mime.AddExtensionType(".webp", "image/webp")
-
-	if s.logDebug {
-		for _, tt := range s.tpl.Templates() {
-			s.log.Debugf("tpl: %s", tt.Name())
-		}
-		s.mux.HandleFunc("/debug/templates", func(w http.ResponseWriter, r *http.Request) {
-			var names []string
-			for _, tt := range s.tpl.Templates() {
-				names = append(names, tt.Name())
-			}
-			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-			_, _ = w.Write([]byte(strings.Join(names, "\n")))
-		})
-		s.mux.HandleFunc("/debug/albums", s.handleDebugAlbums)
-	}
-
-	s.mux.HandleFunc("/favicon.ico", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(204) })
+	// Debug
+	s.mux.HandleFunc("/debug/albums", s.debugAlbums)
+	s.mux.HandleFunc("/debug/render/", s.debugRender)
 
 	instance = s
-	return s.logmw(s.mux)
+	return s.mux
 }
 
-func isNoAuth(a Authenticator) bool { _, ok := a.(NoAuth); return ok }
-
 func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
-	if r.URL.Path != "/" {
-		http.NotFound(w, r)
-		return
-	}
 	user, groups := s.sess.CurrentUser(r)
+	als := visibleAlbums(s.alb, user, groups, s.authEnabled)
 
-	type albumVM struct {
-		Key    string
-		Name   string
-		Public bool
-		Locked bool
+	type albumView struct {
+		Key           string
+		Name          string
+		Public        bool
+		RequireLogin  bool
+		RequireGroups []string
+		Locked        bool
 	}
-	var vms []albumVM
-	for _, al := range s.alb.All() {
-		locked := !albums.CanSee(user, groups, al)
-		vms = append(vms, albumVM{Key: al.Key, Name: al.Name, Public: al.Public, Locked: locked})
+
+	views := make([]albumView, 0, len(als))
+	for _, al := range als {
+		locked := (!al.Public) || al.RequireLogin || (len(al.RequireGroups) > 0)
+		views = append(views, albumView{
+			Key:           al.Key,
+			Name:          al.Name,
+			Public:        al.Public,
+			RequireLogin:  al.RequireLogin,
+			RequireGroups: al.RequireGroups,
+			Locked:        locked,
+		})
 	}
-	sort.Slice(vms, func(i, j int) bool { return strings.ToLower(vms[i].Name) < strings.ToLower(vms[j].Name) })
-	if s.logDebug {
-		keys := make([]string, 0, len(vms))
-		for _, vm := range vms {
-			keys = append(keys, vm.Key)
+
+	if s.log != nil && s.log.Enabled(logx.Debug) {
+		keys := make([]string, 0, len(views))
+		hrefs := make([]string, 0, len(views))
+		for _, v := range views {
+			keys = append(keys, v.Key)
+			hrefs = append(hrefs, "/album/"+v.Key)
 		}
-		s.log.Debugf("index(list-all): albums=%v", keys)
+		s.log.Debugf("index: visible_albums=%d keys=%v hrefs(sample)=%v", len(views), keys, hrefs)
 	}
-	metrics.SetVisibleAlbums(len(vms))
+	metrics.SetVisibleAlbums(len(views))
 
 	data := map[string]any{
-		"Title":       "Albums",
+		"Title":       s.cfg.Server.Title,
 		"SiteTitle":   s.cfg.Server.Title,
 		"User":        user,
-		"Albums":      vms,
+		"Albums":      views, // wichtig: Views mit Locked
 		"AuthEnabled": s.authEnabled,
 	}
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	if err := s.tpl.ExecuteTemplate(w, "index.html", data); err != nil {
-		s.log.Errorf("render index.html: %v", err)
-		http.Error(w, "template error", 500)
+		if s.log != nil {
+			s.log.Errorf("render index: %v", err)
+		}
+		http.Error(w, "template error", http.StatusInternalServerError)
 	}
 }
 
 func (s *Server) handleAlbum(w http.ResponseWriter, r *http.Request) {
 	rest := strings.TrimPrefix(r.URL.Path, "/album/")
-	key := firstSegment(rest)
+	key := firstSegment(rest) // aus files.go vorhanden
 	al, ok := s.alb.Get(key)
 	if !ok {
 		http.NotFound(w, r)
@@ -167,7 +157,7 @@ func (s *Server) handleAlbum(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Pagination: Default aus Config, Override via ?per=
+	// Pagination
 	defPer := s.cfg.Server.PerPage
 	if defPer <= 0 || defPer > 200 {
 		defPer = 24
@@ -190,12 +180,13 @@ func (s *Server) handleAlbum(w http.ResponseWriter, r *http.Request) {
 	if end > total {
 		end = total
 	}
-
 	items := all[start:end]
+
 	hasNext := end < total
 	hasPrev := page > 1
 
-	nextURL, prevURL := "", ""
+	nextURL := ""
+	prevURL := ""
 	if hasNext {
 		nextURL = fmt.Sprintf("/album/%s?page=%d&per=%d", al.Key, page+1, per)
 	}
@@ -203,23 +194,30 @@ func (s *Server) handleAlbum(w http.ResponseWriter, r *http.Request) {
 		prevURL = fmt.Sprintf("/album/%s?page=%d&per=%d", al.Key, page-1, per)
 	}
 
-	s.log.Debugf("album: key=%s dir=%q total=%d page=%d per=%d slice=[%d:%d] hasNext=%v",
-		al.Key, root, total, page, per, start, end, hasNext)
+	if s.log != nil && s.log.Enabled(logx.Debug) {
+		s.log.Debugf("album: key=%s dir=%q total=%d page=%d per=%d slice=[%d:%d] hasNext=%v",
+			al.Key, root, total, page, per, start, end, hasNext)
+	}
 
-	// Fragment (nur Items) + nächste URL als Header für Lazy-Loading
+	// Prewarm: fehlende Thumbs der aktuellen Seite asynchron bauen
+	for _, it := range items {
+		src := filepath.Join(root, it.RelPath)
+		s.thumbs.Schedule(src)
+	}
+
+	// Fragment-Render
 	if r.URL.Query().Get("fragment") == "1" {
 		if hasNext {
-			w.Header().Set("Link", fmt.Sprintf("<%s>; rel=\"next\"", nextURL))
 			w.Header().Set("X-Next-URL", nextURL)
 		} else {
-			w.Header().Del("Link")
 			w.Header().Set("X-Next-URL", "")
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		data := map[string]any{"Album": al, "Items": items}
 		if err := s.tpl.ExecuteTemplate(w, "album_items.html", data); err != nil {
-			s.log.Errorf("render album_items.html: %v", err)
-
+			if s.log != nil {
+				s.log.Errorf("render album_items.html: %v", err)
+			}
 			http.Error(w, "template error", 500)
 		}
 		return
@@ -241,224 +239,125 @@ func (s *Server) handleAlbum(w http.ResponseWriter, r *http.Request) {
 		"PrevURL":     prevURL,
 		"AuthEnabled": s.authEnabled,
 	}
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	if err := s.tpl.ExecuteTemplate(w, "album.html", data); err != nil {
-		s.log.Errorf("render album.html: %v", err)
-
+		if s.log != nil {
+			s.log.Errorf("render album.html: %v", err)
+		}
 		http.Error(w, "template error", 500)
 	}
 }
 
-func (s *Server) handleFiles(w http.ResponseWriter, r *http.Request) {
-	rest := strings.TrimPrefix(r.URL.Path, "/files/")
-	key := firstSegment(rest)
-	rel := strings.TrimPrefix(rest, key+"/")
-	al, ok := s.alb.Get(key)
-	if !ok {
-		http.NotFound(w, r)
-		return
-	}
-	user, groups := s.sess.CurrentUser(r)
-	if !albums.CanSee(user, groups, al) {
-		http.Error(w, "forbidden", http.StatusForbidden)
-		return
-	}
-	root := filepath.Join(s.cfg.Server.Root, al.Dir)
-	path, ok := safeJoin(root, rel)
-	if !ok {
-		http.NotFound(w, r)
-		return
-	}
-	ct := mime.TypeByExtension(strings.ToLower(filepath.Ext(path)))
-	serveFile(w, r, path, ct)
-}
-
-func (s *Server) handleThumbs(w http.ResponseWriter, r *http.Request) {
-	rest := strings.TrimPrefix(r.URL.Path, "/thumbs/")
-	key := firstSegment(rest)
-	rel := strings.TrimPrefix(rest, key+"/")
-	al, ok := s.alb.Get(key)
-	if !ok {
-		http.NotFound(w, r)
-		return
-	}
-	user, groups := s.sess.CurrentUser(r)
-	if !albums.CanSee(user, groups, al) {
-		http.Error(w, "forbidden", http.StatusForbidden)
-		return
-	}
-	root := filepath.Join(s.cfg.Server.Root, al.Dir)
-	src, ok := safeJoin(root, rel)
-	if !ok {
-		http.NotFound(w, r)
-		return
-	}
-	s.log.Debugf("thumb: key=%s rel=%q src=%q", al.Key, rel, src)
-
-	s.thb.Serve(w, r, src)
-}
-
 func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
-	/* */
 	switch r.Method {
-	case "GET":
-		user, _ := s.sess.CurrentUser(r)
+	case http.MethodGet:
 		data := map[string]any{
 			"Title":       "Login",
 			"SiteTitle":   s.cfg.Server.Title,
-			"User":        user,
-			"Error":       "",
 			"AuthEnabled": s.authEnabled,
-			"Next":        r.URL.Query().Get("next"),
 		}
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-
 		if err := s.tpl.ExecuteTemplate(w, "login.html", data); err != nil {
-			s.log.Errorf("render login.html: %v", err)
-
+			if s.log != nil {
+				s.log.Errorf("render login: %v", err)
+			}
 			http.Error(w, "template error", 500)
 		}
-
-	case "POST":
-		if err := r.ParseForm(); err != nil {
-			http.Error(w, "bad form", 400)
-			return
-		}
-		u := strings.TrimSpace(r.Form.Get("username"))
-		p := r.Form.Get("password")
-		next := r.Form.Get("next")
-		user, groups, err := s.auth.Authenticate(u, p)
-
-		if err != nil {
-			s.log.Errorf("login: auth error for user=%q: %v", u, err)
-		}
-
-		if err != nil || user == "" {
-			data := map[string]any{
-				"Title":       "Login",
-				"SiteTitle":   s.cfg.Server.Title,
-				"User":        "",
-				"Error":       "Ungültige Anmeldedaten",
-				"AuthEnabled": s.authEnabled,
-				"Next":        next,
+	case http.MethodPost:
+		_ = r.ParseForm()
+		user := r.FormValue("username")
+		pass := r.FormValue("password")
+		if u, g, err := s.auth.Authenticate(user, pass); err == nil {
+			exp := time.Now().Add(24 * time.Hour).Unix()
+			s.sess.Set(w, r, Session{User: u, Groups: g, Exp: exp})
+			next := r.FormValue("next")
+			if next == "" {
+				next = "/"
 			}
-			w.Header().Set("Content-Type", "text/html; charset=utf-8")
-
-			if err := s.tpl.ExecuteTemplate(w, "login.html", data); err != nil {
-				s.log.Errorf("render login.html: %v", err)
-
-				http.Error(w, "template error", 500)
-			}
-			// _ = s.tpl.ExecuteTemplate(w, "login.html", data)
-			return
-		}
-		s.sess.Set(w, r, Session{User: user, Groups: groups, Exp: time.Now().Add(24 * time.Hour).Unix()})
-		if next != "" {
 			http.Redirect(w, r, next, http.StatusSeeOther)
 		} else {
-			http.Redirect(w, r, "/", http.StatusSeeOther)
+			if s.log != nil {
+				s.log.Warnf("login: auth error for user=%q: %v", user, err)
+			}
+			http.Redirect(w, r, "/login", http.StatusSeeOther)
 		}
-	default:
-		http.Error(w, "method not allowed", 405)
 	}
 }
 
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
-	if !s.authEnabled {
-		http.Redirect(w, r, "/", http.StatusSeeOther)
-		return
-	}
 	s.sess.Clear(w, r)
 	http.Redirect(w, r, "/", http.StatusSeeOther)
 }
 
-// --- debug helpers ---
+func (s *Server) handleThumbs(w http.ResponseWriter, r *http.Request) {
+	rel := strings.TrimPrefix(r.URL.Path, "/thumbs/")
+	full, ok := safeJoin(s.cfg.Server.Root, rel)
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	_ = s.thumbs.Serve(w, r, full)
+}
 
-func (s *Server) handleDebugAlbums(w http.ResponseWriter, r *http.Request) {
-	user, groups := s.sess.CurrentUser(r)
-	type row struct {
-		Key, Name, Dir, Href, Abs string
-		Public                    bool
-		Count                     int
+func (s *Server) handleFiles(w http.ResponseWriter, r *http.Request) {
+	rel := strings.TrimPrefix(r.URL.Path, "/files/")
+	full, ok := safeJoin(s.cfg.Server.Root, rel)
+	if !ok {
+		http.NotFound(w, r)
+		return
 	}
-	var rows []row
+	serveFile(w, r, full, "")
+}
+
+func (s *Server) debugAlbums(w http.ResponseWriter, r *http.Request) {
 	for _, al := range s.alb.All() {
-		if !albums.CanSee(user, groups, al) && !al.Public {
-			// trotzdem auflisten
-		}
-		root := filepath.Join(s.cfg.Server.Root, al.Dir)
-		items := listImages(root)
-		rows = append(rows, row{
-			Key: al.Key, Name: al.Name, Dir: al.Dir, Href: "/album/" + al.Key,
-			Abs: root, Public: al.Public, Count: len(items),
-		})
-	}
-	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-	for _, r := range rows {
-		_, _ = w.Write([]byte(
-			fmt.Sprintf("key=%s name=%q dir=%q abs=%q href=%s public=%v count=%d\n",
-				r.Key, r.Name, r.Dir, r.Abs, r.Href, r.Public, r.Count)))
+		fmt.Fprintf(w, "key=%s name=%q dir=%q abs=%q href=/album/%s public=%v count=%d\n",
+			al.Key, al.Name, al.Dir, filepath.Join(s.cfg.Server.Root, al.Dir), al.Key, al.Public, len(listImages(filepath.Join(s.cfg.Server.Root, al.Dir))))
 	}
 }
 
-// --- logging middleware ---
+func (s *Server) debugRender(w http.ResponseWriter, r *http.Request) {
+	name := strings.TrimPrefix(r.URL.Path, "/debug/render/")
+	data := map[string]any{
+		"Title":     "Debug",
+		"SiteTitle": s.cfg.Server.Title,
+	}
+	if err := s.tpl.ExecuteTemplate(w, name, data); err != nil {
+		if s.log != nil {
+			s.log.Errorf("debug render %q: %v", name, err)
+		}
+		http.Error(w, "template error", 500)
+	}
+}
+
+// Helpers
 
 type rwc struct {
 	http.ResponseWriter
 	status int
-	size   int
 }
 
-func (w *rwc) WriteHeader(code int) { w.status = code; w.ResponseWriter.WriteHeader(code) }
-func (w *rwc) Write(b []byte) (int, error) {
-	n, err := w.ResponseWriter.Write(b)
-	w.size += n
-	return n, err
-}
+func (w *rwc) WriteHeader(s int) { w.status = s; w.ResponseWriter.WriteHeader(s) }
 
-func (s *Server) logmw(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		start := time.Now()
-		ww := &rwc{ResponseWriter: w, status: 200}
-		user, _ := s.sess.CurrentUser(r)
-		next.ServeHTTP(ww, r)
-		ua := r.Header.Get("User-Agent")
-		ref := r.Header.Get("Referer")
-		ip := r.Header.Get("X-Forwarded-For")
-		if ip == "" {
-			ip = r.RemoteAddr
-		}
-		s.log.Infof(`ip=%q method=%s path=%q status=%d bytes=%d dur=%s user=%q ua=%q ref=%q`,
-			ip, r.Method, r.URL.RequestURI(), ww.status, ww.size, time.Since(start), user, ua, ref)
-	})
-}
-
-// --- small utils ---
-
-func atoiDefault(s string, def int) int {
+func atoiDefault(s string, d int) int {
 	n, err := strconv.Atoi(s)
 	if err != nil {
-		return def
+		return d
 	}
 	return n
 }
 
 func urlQueryEscape(s string) string {
-	var b strings.Builder
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		switch c {
-		case ' ':
-			b.WriteString("%20")
-		case '?':
-			b.WriteString("%3F")
-		case '&':
-			b.WriteString("%26")
-		case '=':
-			b.WriteString("%3D")
-		default:
-			b.WriteByte(c)
+	repl := strings.NewReplacer(" ", "%20")
+	return repl.Replace(s)
+}
+
+// lokale Berechnung der sichtbaren Alben
+func visibleAlbums(repo albumStore, user string, groups []string, authEnabled bool) []albums.Album {
+	all := repo.All()
+	out := make([]albums.Album, 0, len(all))
+	for _, al := range all {
+		if albums.CanSee(user, groups, al) {
+			out = append(out, al)
 		}
 	}
-	return b.String()
+	return out
 }

@@ -28,9 +28,18 @@ type Service struct {
 	cache string
 	maxW  int
 	maxH  int
+	jpgQ  int
 
+	// Singleflight pro Quelle
 	mu     sync.Mutex
 	builds map[string]*build
+
+	// Worker-Pool
+	once      sync.Once
+	workers   int
+	queue     chan string
+	activeMu  sync.Mutex
+	activeSet map[string]struct{} // dedupliziert gequeue-te Quellen
 
 	log *logx.Logger
 }
@@ -40,19 +49,90 @@ type build struct {
 	err error
 }
 
+// New erstellt den Service; startet Worker mit Default 8.
 func New(root string, maxW, maxH int) *Service {
 	cache := filepath.Join(root, ".thumbs")
 	_ = os.MkdirAll(cache, 0o755)
-	return &Service{
-		root:   root,
-		cache:  cache,
-		maxW:   maxW,
-		maxH:   maxH,
-		builds: make(map[string]*build),
-		log:    logx.Module("thumbs"),
+	s := &Service{
+		root:      root,
+		cache:     cache,
+		maxW:      maxW,
+		maxH:      maxH,
+		jpgQ:      82,
+		builds:    make(map[string]*build),
+		workers:   8,
+		activeSet: make(map[string]struct{}),
+		log:       logx.Module("thumbs"),
+	}
+	s.startWorkers()
+	return s
+}
+
+// SetWorkers passt die Parallelität an.
+func (s *Service) SetWorkers(n int) {
+	if n < 1 {
+		n = 1
+	}
+	s.workers = n
+	// bewusst kein Live-Resize der Goroutinen; für Einfachheit nur beim Init nutzen
+}
+
+func (s *Service) startWorkers() {
+	s.once.Do(func() {
+		s.queue = make(chan string, 1024)
+		for i := 0; i < s.workers; i++ {
+			go s.worker()
+		}
+	})
+}
+
+func (s *Service) worker() {
+	for src := range s.queue {
+		b := s.ensureBuild(src)
+		b.wg.Wait()
+		s.activeMu.Lock()
+		delete(s.activeSet, src)
+		metrics.SetThumbsBuilding(len(s.activeSet))
+		s.activeMu.Unlock()
 	}
 }
 
+// Schedule reiht eine Quelle zum asynchronen Build ein.
+func (s *Service) Schedule(srcAbs string) {
+	// nur Quellen unterhalb des Root zulassen
+	if !strings.HasPrefix(srcAbs, s.root+string(os.PathSeparator)) && srcAbs != s.root {
+		if s.log.Enabled(logx.Debug) {
+			s.log.Debugf(`skip schedule outside root src=%q root=%q`, srcAbs, s.root)
+		}
+		return
+	}
+
+	// bereits fertig?
+	if fi, err := os.Stat(s.thumbPath(srcAbs)); err == nil && fi.Mode().IsRegular() {
+		return
+	}
+	// schon in Arbeit?
+	s.activeMu.Lock()
+	if _, ok := s.activeSet[srcAbs]; ok {
+		s.activeMu.Unlock()
+		return
+	}
+	s.activeSet[srcAbs] = struct{}{}
+	metrics.SetThumbsBuilding(len(s.activeSet))
+	s.activeMu.Unlock()
+
+	select {
+	case s.queue <- srcAbs:
+	default:
+		// Queue voll → sofort singleflight-build starten
+		if s.log.Enabled(logx.Debug) {
+			s.log.Debugf("queue full, immediate build src=%q", srcAbs)
+		}
+		s.ensureBuild(srcAbs)
+	}
+}
+
+// Serve liefert den Thumb; wenn er fehlt, baut singleflight und liefert danach aus.
 func (s *Service) Serve(w http.ResponseWriter, r *http.Request, srcAbs string) error {
 	if !strings.HasPrefix(srcAbs, s.root) {
 		http.Error(w, "forbidden", http.StatusForbidden)
@@ -60,14 +140,15 @@ func (s *Service) Serve(w http.ResponseWriter, r *http.Request, srcAbs string) e
 	}
 	thumb := s.thumbPath(srcAbs)
 
+	// Cache-Hit?
 	if fi, err := os.Stat(thumb); err == nil && fi.Mode().IsRegular() {
 		metrics.ThumbHits.Inc()
 		s.serveFile(w, r, thumb, fi)
 		return nil
 	}
 
-	b := s.getOrCreateBuild(srcAbs)
 	start := time.Now()
+	b := s.ensureBuild(srcAbs)
 	b.wg.Wait()
 	if b.err != nil {
 		metrics.ThumbBuilds.WithLabelValues("error").Inc()
@@ -77,10 +158,10 @@ func (s *Service) Serve(w http.ResponseWriter, r *http.Request, srcAbs string) e
 	}
 	metrics.ThumbBuilds.WithLabelValues("ok").Inc()
 	if s.log.Enabled(logx.Debug) {
-		s.log.Debugf("built src=%q dur=%s", srcAbs, time.Since(start))
+		s.log.Debugf("on-demand built src=%q dur=%s", srcAbs, time.Since(start))
 	}
 
-	if fi, err := os.Stat(thumb); err == nil {
+	if fi, err := os.Stat(thumb); err == nil && fi.Mode().IsRegular() {
 		s.serveFile(w, r, thumb, fi)
 		return nil
 	}
@@ -88,7 +169,7 @@ func (s *Service) Serve(w http.ResponseWriter, r *http.Request, srcAbs string) e
 	return nil
 }
 
-func (s *Service) getOrCreateBuild(srcAbs string) *build {
+func (s *Service) ensureBuild(srcAbs string) *build {
 	s.mu.Lock()
 	if b, ok := s.builds[srcAbs]; ok {
 		s.mu.Unlock()
@@ -97,7 +178,6 @@ func (s *Service) getOrCreateBuild(srcAbs string) *build {
 	b := &build{}
 	b.wg.Add(1)
 	s.builds[srcAbs] = b
-	metrics.SetThumbsBuilding(len(s.builds))
 	s.mu.Unlock()
 
 	go func() {
@@ -105,13 +185,14 @@ func (s *Service) getOrCreateBuild(srcAbs string) *build {
 		if s.log.Enabled(logx.Debug) {
 			s.log.Debugf("build start src=%q", srcAbs)
 		}
-		b.err = s.build(srcAbs)
+		err := s.doBuild(srcAbs)
 		s.mu.Lock()
 		delete(s.builds, srcAbs)
-		metrics.SetThumbsBuilding(len(s.builds))
 		s.mu.Unlock()
+		b.err = err
+
 		if s.log.Enabled(logx.Debug) {
-			s.log.Debugf("build end   src=%q err=%v", srcAbs, b.err)
+			s.log.Debugf("build end   src=%q err=%v", srcAbs, err)
 		}
 	}()
 
@@ -139,7 +220,7 @@ func (s *Service) serveFile(w http.ResponseWriter, r *http.Request, path string,
 	http.ServeContent(w, r, filepath.Base(path), fi.ModTime(), f)
 }
 
-func (s *Service) build(srcAbs string) error {
+func (s *Service) doBuild(srcAbs string) error {
 	in, err := os.Open(srcAbs)
 	if err != nil {
 		return err
@@ -164,7 +245,7 @@ func (s *Service) build(srcAbs string) error {
 	if err != nil {
 		return err
 	}
-	err = jpeg.Encode(out, dst, &jpeg.Options{Quality: 82})
+	err = jpeg.Encode(out, dst, &jpeg.Options{Quality: s.jpgQ})
 	cerr := out.Close()
 	if err == nil {
 		err = cerr
@@ -173,7 +254,16 @@ func (s *Service) build(srcAbs string) error {
 		_ = os.Remove(tmp)
 		return err
 	}
-	return os.Rename(tmp, outPath)
+	if err := os.Rename(tmp, outPath); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+
+	// Verifikation + Debug
+	if fi, statErr := os.Stat(outPath); statErr == nil && s.log != nil && s.log.Enabled(logx.Debug) {
+		s.log.Debugf(`thumb written path=%q size=%dB`, outPath, fi.Size())
+	}
+	return nil
 }
 
 func fit(w, h, mw, mh int) (int, int) {
