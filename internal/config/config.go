@@ -5,10 +5,19 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"time"
 
 	"gopkg.in/yaml.v3"
 )
+
+type Config struct {
+	Server Server  `yaml:"server"`
+	LDAP   LDAP    `yaml:"ldap"`
+	Albums []Album `yaml:"albums"`
+	Thumbs Thumbs  `yaml:"thumbs"` // NEU
+}
 
 type Server struct {
 	Addr          string `yaml:"addr"`
@@ -23,21 +32,42 @@ type Server struct {
 	ThumbCacheDir string `yaml:"thumb_cache_dir"` // NEU: zentrales Cache-Verzeichnis
 }
 
+type LDAP struct {
+	Addr            string          `yaml:"addr"`                 //
+	StartTLS        bool            `yaml:"starttls"`             //
+	InsecureSkipTLS bool            `yaml:"insecure_skip_verify"` //
+	UserDNTemplate  string          `yaml:"user_dn_template"`     // z.B. "uid=%s,ou=users,dc=example,dc=org"
+	GroupsAttr      string          `yaml:"groups_attr"`          //
+	GroupSearch     LDAPGroupSearch `yaml:"group_search"`         //
+	BindDN          string          `yaml:"bind_dn"`              //
+	BindPassword    string          `yaml:"bind_password"`        //
+	/*
+		TODO
+		// Auth/Query-Filter und Attribute
+		UserFilter    string   `yaml:"user_filter"`     // optional, z.B. "(uid=%s)"
+		UsernameAttr  string   `yaml:"username_attr"`   // default "uid"
+		MemberOfAttr  string   `yaml:"memberof_attr"`   // default "memberOf"
+		GroupBaseDN   string   `yaml:"group_base_dn"`   // optional
+		GroupFilter   string   `yaml:"group_filter"`    // z.B. "(&(objectClass=posixGroup)(|(memberUid=%[1]s)(uniqueMember=%[2]s)))"
+		GroupAttr     string   `yaml:"group_attr"`      // default "cn"
+		RequireGroups []string `yaml:"require_groups"`  // optional
+
+		// TLS/Verbindung
+		StartTLS           bool   `yaml:"start_tls"`             // bevorzugtes Flag
+		StartTLSAlt        bool   `yaml:"starttls"`              // Alias
+		InsecureSkipVerify bool   `yaml:"insecure_skip_verify"`  // bevorzugtes Flag
+		SkipVerifyAlt      bool   `yaml:"skip_verify"`           // Alias
+		Timeout            string `yaml:"timeout"`               // "5s"
+
+		// Sonstiges
+		Debug bool `yaml:"debug"`
+	*/
+}
+
 type LDAPGroupSearch struct {
 	BaseDN   string `yaml:"base_dn"`
 	FilterT  string `yaml:"filter_tpl"`
 	NameAttr string `yaml:"name_attr"`
-}
-
-type LDAP struct {
-	Addr            string          `yaml:"addr"`
-	StartTLS        bool            `yaml:"starttls"`
-	InsecureSkipTLS bool            `yaml:"insecure_skip_verify"`
-	UserDNTemplate  string          `yaml:"user_dn_template"`
-	GroupsAttr      string          `yaml:"groups_attr"`
-	GroupSearch     LDAPGroupSearch `yaml:"group_search"`
-	BindDN          string          `yaml:"bind_dn"`
-	BindPassword    string          `yaml:"bind_password"`
 }
 
 type Album struct {
@@ -49,11 +79,18 @@ type Album struct {
 	RequireGroups []string `yaml:"require_groups"`
 }
 
-type Config struct {
-	Server Server  `yaml:"server"`
-	LDAP   LDAP    `yaml:"ldap"`
-	Albums []Album `yaml:"albums"`
+type Thumbs struct {
+	Cache           ThumbCache `yaml:"cache"`
+	JanitorInterval string     `yaml:"janitor_interval"` // "15m"
 }
+
+type ThumbCache struct {
+	Dir     string `yaml:"dir"`      // zentraler Cachepfad
+	TTL     string `yaml:"ttl"`      // "30d" | "720h"
+	MaxSize string `yaml:"max_size"` // "10GiB" | "500MB"
+}
+
+/* -------------------------------------------------------------------------- */
 
 func Load(path string) (Config, error) {
 	b, err := os.ReadFile(path)
@@ -120,6 +157,47 @@ func (c *Config) Validate() error {
 	return nil
 }
 
+// ---- Thumbs Helpers (neu, mit Fallback auf alte Felder) ----
+
+func (c *Config) ResolveThumbCacheDir() string {
+	if c.Thumbs.Cache.Dir != "" {
+		return c.Thumbs.Cache.Dir
+	}
+	// Default: $XDG_CACHE_HOME/gallery/thumbs oder ~/.cache/gallery/thumbs
+	base := os.Getenv("XDG_CACHE_HOME")
+	if base == "" {
+		home := os.Getenv("HOME")
+		if home == "" {
+			return filepath.Join(os.TempDir(), "gallery", "thumbs")
+		}
+		base = filepath.Join(home, ".cache")
+	}
+	return filepath.Join(base, "gallery", "thumbs")
+}
+
+func (c *Config) ThumbTTL() time.Duration {
+	d, _ := parseHumanDuration(c.Thumbs.Cache.TTL)
+	return d // 0 => deaktiviert
+}
+
+func (c *Config) ThumbMaxBytes() int64 {
+	n, _ := parseByteSize(c.Thumbs.Cache.MaxSize)
+	return n // 0 => deaktiviert
+}
+
+func (c *Config) ThumbJanitorEvery() time.Duration {
+	s := strings.TrimSpace(c.Thumbs.JanitorInterval)
+	if s == "" {
+		return 15 * time.Minute
+	}
+	d, err := time.ParseDuration(s)
+	if err != nil {
+		return 15 * time.Minute
+	}
+	return d
+}
+
+/*
 func (c *Config) ResolveThumbCacheDir() string {
 	if c.Server.ThumbCacheDir != "" {
 		return c.Server.ThumbCacheDir
@@ -130,4 +208,57 @@ func (c *Config) ResolveThumbCacheDir() string {
 		base = filepath.Join(os.Getenv("HOME"), ".cache")
 	}
 	return filepath.Join(base, "gallery", "thumbs")
+}
+*/
+// ---- Parsing ----
+
+func parseHumanDuration(s string) (time.Duration, error) {
+	if s == "" {
+		return 0, nil
+	}
+	l := len(s)
+	unit := s[l-1]
+	switch unit {
+	case 'd', 'w':
+		num := strings.TrimSpace(s[:l-1])
+		f, err := strconv.ParseFloat(num, 64)
+		if err != nil {
+			return 0, err
+		}
+		if unit == 'd' {
+			return time.Duration(f * float64(24*time.Hour)), nil
+		}
+		return time.Duration(f * float64(7*24*time.Hour)), nil
+	}
+	return time.ParseDuration(s)
+}
+
+func parseByteSize(s string) (int64, error) {
+	if s == "" {
+		return 0, nil
+	}
+	if n, err := strconv.ParseInt(s, 10, 64); err == nil {
+		return n, nil
+	}
+	type unit struct {
+		suf string
+		mul int64
+	}
+	u := []unit{
+		{"kib", 1024}, {"ki", 1024}, {"kb", 1000}, {"k", 1000},
+		{"mib", 1024 * 1024}, {"mi", 1024 * 1024}, {"mb", 1000 * 1000}, {"m", 1000 * 1000},
+		{"gib", 1024 * 1024 * 1024}, {"gi", 1024 * 1024 * 1024}, {"gb", 1000 * 1000 * 1000}, {"g", 1000 * 1000 * 1000},
+	}
+	ls := strings.ToLower(strings.TrimSpace(s))
+	for _, x := range u {
+		if strings.HasSuffix(ls, x.suf) {
+			num := strings.TrimSpace(strings.TrimSuffix(ls, x.suf))
+			f, err := strconv.ParseFloat(num, 64)
+			if err != nil {
+				return 0, err
+			}
+			return int64(f * float64(x.mul)), nil
+		}
+	}
+	return 0, fmt.Errorf("invalid byte size: %q", s)
 }

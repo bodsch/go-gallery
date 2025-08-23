@@ -50,7 +50,17 @@ func main() {
 	}
 
 	albumRepo := albums.NewRepo(cfg.Albums)
-	thumbSvc := thumbs.New(cfg.Server.Root, cfg.ResolveThumbCacheDir(), 360, 360)
+
+	cacheDir := cfg.ResolveThumbCacheDir()
+	thumbSvc := thumbs.New(cfg.Server.Root, cacheDir, 360, 360)
+
+	ttl := cfg.ThumbTTL()
+	maxB := cfg.ThumbMaxBytes()
+	every := cfg.ThumbJanitorEvery()
+
+	if ttl > 0 || maxB > 0 {
+		thumbSvc.EnableJanitor(ttl, maxB, every)
+	}
 
 	var authenticator web.Authenticator
 	if cfg.LDAP.Addr != "" && cfg.LDAP.UserDNTemplate != "" {

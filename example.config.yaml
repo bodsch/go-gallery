@@ -9,7 +9,15 @@ server:
   title: "Meine Galerie"
   per_page: 20
   metrics_addr: "127.0.0.0:9099"   # Prometheus unter /metrics
-  thumb_cache_dir: /tmp/gallery
+  # thumb_cache_dir: /tmp/gallery
+
+thumbs:
+  cache:
+    dir: "/var/cache/gallery/thumbs"
+    ttl: "30d"
+    max_size: "10GiB"
+  janitor_interval: "15m"
+
 
 ldap:
   addr: "ldap://127.0.0.1:389"    # glauth kompatibel

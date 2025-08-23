@@ -31,6 +31,15 @@ var (
 
 	VisibleAlbums  = prometheus.NewGauge(prometheus.GaugeOpts{Name: "gallery_visible_albums", Help: "Albums visible on index for current request"})
 	ActiveSessions = prometheus.NewGauge(prometheus.GaugeOpts{Name: "gallery_active_sessions", Help: "Approx active sessions"})
+
+	// Cache-Metriken
+	CacheFiles     = prometheus.NewGauge(prometheus.GaugeOpts{Name: "gallery_cache_files", Help: "Number of files in thumbnail cache"})
+	CacheSizeBytes = prometheus.NewGauge(prometheus.GaugeOpts{Name: "gallery_cache_size_bytes", Help: "Total size of thumbnail cache in bytes"})
+	CacheEvictions = prometheus.NewCounterVec(
+		prometheus.CounterOpts{Name: "gallery_cache_evictions_total", Help: "Cache evictions"},
+		[]string{"reason"}, // ttl|lru|error
+	)
+	JanitorRuns = prometheus.NewCounter(prometheus.CounterOpts{Name: "gallery_cache_janitor_runs_total", Help: "Cache janitor runs"})
 )
 
 func Init() {
@@ -39,12 +48,12 @@ func Init() {
 		ThumbHits, ThumbBuilds, ThumbsBuilding,
 		LDAPBinds,
 		VisibleAlbums, ActiveSessions,
+		CacheFiles, CacheSizeBytes, CacheEvictions, JanitorRuns,
 	)
 }
 
 func Handler() http.Handler { return promhttp.Handler() }
 
-// WrapHTTP: Requests zählen + Dauer messen.
 func WrapHTTP(next http.Handler) http.Handler {
 	type rwc struct {
 		http.ResponseWriter
@@ -53,10 +62,6 @@ func WrapHTTP(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
 		ww := &rwc{ResponseWriter: w, status: 200}
-		// intercept WriteHeader
-		w = struct {
-			http.ResponseWriter
-		}{ww}
 		next.ServeHTTP(ww, r)
 		if ww.status == 0 {
 			ww.status = 200
@@ -66,7 +71,8 @@ func WrapHTTP(next http.Handler) http.Handler {
 	})
 }
 
-// Convenience
-func SetVisibleAlbums(n int)  { VisibleAlbums.Set(float64(n)) }
-func SetActiveSessions(n int) { ActiveSessions.Set(float64(n)) }
-func SetThumbsBuilding(n int) { ThumbsBuilding.Set(float64(n)) }
+func SetVisibleAlbums(n int)    { VisibleAlbums.Set(float64(n)) }
+func SetActiveSessions(n int)   { ActiveSessions.Set(float64(n)) }
+func SetThumbsBuilding(n int)   { ThumbsBuilding.Set(float64(n)) }
+func SetCacheFiles(n int)       { CacheFiles.Set(float64(n)) }
+func SetCacheSizeBytes(n int64) { CacheSizeBytes.Set(float64(n)) }
