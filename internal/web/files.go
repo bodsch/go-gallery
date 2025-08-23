@@ -1,10 +1,12 @@
 package web
 
 import (
+	"io/fs"
 	"mime"
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 )
@@ -12,6 +14,8 @@ import (
 type Item struct {
 	Name    string
 	RelPath string
+	Size    int64
+	Mod     time.Time
 }
 
 var imgExt = map[string]struct{}{
@@ -20,22 +24,38 @@ var imgExt = map[string]struct{}{
 
 // Nur flaches Verzeichnis scannen. Kein Decoding, kein Hashing.
 func listImages(root string) []Item {
-	entries, _ := os.ReadDir(root)
-	out := make([]Item, 0, len(entries))
-	for _, e := range entries {
-		if e.IsDir() {
-			continue
+	var out []Item
+	_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
 		}
-		name := e.Name()
-		ext := strings.ToLower(filepath.Ext(name))
-		if _, ok := imgExt[ext]; !ok {
-			continue
+		if d.IsDir() {
+			return nil
+		}
+		ext := strings.ToLower(filepath.Ext(p))
+		switch ext {
+		case ".jpg", ".jpeg", ".png", ".gif", ".webp", ".tif", ".tiff":
+		default:
+			return nil
+		}
+		fi, err := os.Stat(p)
+		if err != nil {
+			return nil
+		}
+		rel, err := filepath.Rel(root, p) // WICHTIG: immer relativ machen
+		if err != nil {
+			return nil
 		}
 		out = append(out, Item{
-			Name:    name,
-			RelPath: filepath.ToSlash(name),
+			Name:    filepath.Base(p),
+			RelPath: filepath.ToSlash(rel),
+			Size:    fi.Size(),
+			Mod:     fi.ModTime(),
 		})
-	}
+		return nil
+	})
+	// optional sortieren
+	sort.Slice(out, func(i, j int) bool { return out[i].RelPath < out[j].RelPath })
 	return out
 }
 
