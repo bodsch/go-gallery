@@ -456,12 +456,3 @@ func urlQueryEscape(s string) string {
 	}
 	return b.String()
 }
-
-/*
-func (s *Server) logf(format string, args ...any) {
-	// Hier einheitliches Format erzwingen
-	ts := time.Now().Format("2006-01-02 15:04:05")
-	line := fmt.Sprintf(format, args...)
-	s.logger.Printf("[%s] %s", ts, line)
-}
-*/
