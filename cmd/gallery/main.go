@@ -1,0 +1,48 @@
+package main
+
+import (
+	"flag"
+	"log"
+	"net/http"
+	"time"
+
+	"example.com/gallery/internal/albums"
+	"example.com/gallery/internal/auth/ldapauth"
+	"example.com/gallery/internal/config"
+	"example.com/gallery/internal/thumbs"
+	"example.com/gallery/internal/web"
+)
+
+func main() {
+	cfgPath := flag.String("config", "example.config.yaml", "path to config file")
+	flag.Parse()
+
+	cfg, err := config.Load(*cfgPath)
+	if err != nil {
+		log.Fatalf("config: %v", err)
+	}
+	if err := cfg.Validate(); err != nil {
+		log.Fatalf("config validate: %v", err)
+	}
+
+	albumRepo := albums.NewRepo(cfg.Albums)
+	thumbSvc := thumbs.New(cfg.Server.Root, 360, 360)
+
+	var authenticator web.Authenticator
+	if cfg.LDAP.Addr != "" && cfg.LDAP.UserDNTemplate != "" {
+		authenticator = ldapauth.New(cfg.LDAP)
+	} else {
+		authenticator = web.NoAuth{}
+	}
+
+	handler := web.NewServer(cfg, authenticator, albumRepo, thumbSvc)
+
+	srv := &http.Server{
+		Addr:              cfg.Server.Addr,
+		Handler:           handler,
+		ReadHeaderTimeout: 5 * time.Second,
+	}
+
+	log.Printf("gallery serving root=%s addr=%s", cfg.Server.Root, cfg.Server.Addr)
+	log.Fatal(srv.ListenAndServe())
+}

@@ -1,0 +1,36 @@
+server:
+  addr: ":8080"
+  root: "/srv/gallery"            # absolute Pfad zu deinem Bilder-Root
+  log_level: "debug"              # info | debug
+  secret: "change-me-32bytes-min" # HMAC-Secret für Session-Cookie
+  cookie_name: "gal_sess"
+  title: "Meine Galerie"
+
+ldap:
+  addr: "ldap://127.0.0.1:389"    # glauth kompatibel
+  starttls: false
+  insecure_skip_verify: false
+  user_dn_template: "uid=%s,ou=people,dc=example,dc=org"
+  groups_attr: ""                  # optional, z.B. "memberOf"
+  group_search:
+    base_dn: "ou=groups,dc=example,dc=org"
+    filter_tpl: "(&(objectClass=posixGroup)(cn=*)(memberUid=%s))"
+    name_attr: "cn"
+
+albums:
+  - key: "urlaub24"
+    name: "Urlaub 2024"
+    dir: "urlaub2024"
+    public: true
+
+  - key: "familie"
+    name: "Familie"
+    dir: "familie"
+    public: false
+    require_login: true
+
+  - key: "intern"
+    name: "Intern"
+    dir: "intern"
+    public: false
+    require_groups: ["admins","family"]

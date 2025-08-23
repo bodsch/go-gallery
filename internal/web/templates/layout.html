@@ -1,0 +1,29 @@
+{{ define "layout_start" }}
+<!doctype html><html lang="de"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{{ .Title }}</title>
+<link rel="stylesheet" href="/static/styles.css">
+</head><body>
+<header class="bar">
+  <div class="wrap">
+    <a class="brand" href="/">{{ .SiteTitle }}</a>
+    <nav>
+      {{ if .AuthEnabled }}
+        {{ if .User }}
+          <span class="muted">angemeldet: {{ .User }}</span>
+          <a class="btn" href="/logout">Logout</a>
+        {{ else }}
+          <a class="btn" href="/login">Login</a>
+        {{ end }}
+      {{ end }}
+    </nav>
+  </div>
+</header>
+<main class="wrap">
+{{ end }}
+
+{{ define "layout_end" }}
+</main>
+<footer class="wrap muted"><p>Served by Go</p></footer>
+</body></html>
+{{ end }}

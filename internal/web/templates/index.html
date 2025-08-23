@@ -1,0 +1,15 @@
+{{ define "index.html" }}
+{{ template "layout_start" . }}
+<h1>Alben</h1>
+<div class="albums">
+  {{- range .Albums }}
+  <a class="card" href="/album/{{ .Key }}">
+    <div class="card-body">
+      <div class="title">{{ .Name }}</div>
+      {{ if .Public }}<div class="badge">public</div>{{ else }}<div class="badge">privat</div>{{ end }}
+    </div>
+  </a>
+  {{- end }}
+</div>
+{{ template "layout_end" . }}
+{{ end }}

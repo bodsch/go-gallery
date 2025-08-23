@@ -1,0 +1,41 @@
+
+:root{
+  --bg:#0b0c0e;
+  --fg:#e6e6e6;
+  --muted:#9aa0a6;
+  --card:#15171a;
+  --accent:#6aa9ff
+}
+
+*{
+  box-sizing:border-box
+
+}
+html,body{
+  margin:0;
+  background:var(--bg);
+  color:var(--fg);
+  font:16px/1.5 system-ui,
+  Segoe UI,Roboto,Ubuntu
+}
+
+.wrap{max-width:1100px;margin:0 auto;padding:1rem}
+.bar{border-bottom:1px solid #1f2328;background:#0f1114}
+.brand{color:var(--fg);text-decoration:none;font-weight:600}
+nav{float:right}.btn{color:var(--fg);text-decoration:none;border:1px solid #2a2f35;padding:.35rem .6rem;border-radius:10px}
+.muted{color:var(--muted)}
+
+h1{font-size:1.25rem;margin:.5rem 0 1rem}
+
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:12px}
+.card{display:block;background:var(--card);border:1px solid #1f2328;border-radius:12px;overflow:hidden;text-decoration:none;color:inherit}
+.card:hover{outline:2px solid var(--accent)}
+.card img{width:100%;height:180px;object-fit:cover;display:block;background:#000}
+.caption{padding:.5rem .6rem;color:var(--muted);font-size:.9rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.albums{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:12px}
+.card-body{padding:1rem}.title{font-weight:600;margin-bottom:.5rem}
+.badge{display:inline-block;font-size:.75rem;color:#cbd5e1;border:1px solid #2a2f35;border-radius:999px;padding:.1rem .5rem}
+.form{display:grid;gap:.6rem;max-width:340px}
+.form input{width:100%;padding:.5rem;border-radius:8px;border:1px solid #2a2f35;background:#0e1116;color:var(--fg)}
+.form button{padding:.5rem .8rem;border-radius:10px;border:1px solid #2a2f35;background:#11161d;color:var(--fg)}
+.error{background:#3a0e12;border:1px solid #5b1a21;color:#f3c6c9;padding:.5rem;border-radius:8px}

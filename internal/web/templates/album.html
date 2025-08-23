@@ -1,0 +1,13 @@
+{{ define "album.html" }}
+{{ template "layout_start" . }}
+<h1>{{ .Album.Name }}</h1>
+<div class="grid">
+  {{- range .Items }}
+  <a class="card" href="/files/{{ $.Album.Key }}/{{ .RelPath }}" target="_blank" rel="noopener">
+    <img loading="lazy" src="/thumbs/{{ $.Album.Key }}/{{ .RelPath }}" alt="{{ .Name }}">
+    <div class="caption">{{ .Name }}</div>
+  </a>
+  {{- end }}
+</div>
+{{ template "layout_end" . }}
+{{ end }}
