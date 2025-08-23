@@ -4,7 +4,10 @@ import (
 	"flag"
 	"log"
 	"net/http"
+	"os"
+	"os/signal"
 	"strings"
+	"syscall"
 	"time"
 
 	"example.com/gallery/internal/albums"
@@ -17,7 +20,7 @@ import (
 )
 
 func main() {
-	cfgPath := flag.String("config", "example.config.yaml", "path to config file")
+	cfgPath := flag.String("config", "config.yaml", "path to config file")
 	flag.Parse()
 
 	cfg, err := config.Load(*cfgPath)
@@ -34,7 +37,6 @@ func main() {
 		TimeLayout: time.RFC3339,
 	})
 
-	// Metrics
 	metrics.Init()
 	if cfg.Server.MetricsAddr != "" {
 		go func(addr string) {
@@ -67,6 +69,30 @@ func main() {
 		Handler:           handler,
 		ReadHeaderTimeout: 5 * time.Second,
 	}
+
+	// SIGHUP → Config neu laden und anwenden
+	go func() {
+		ch := make(chan os.Signal, 1)
+		signal.Notify(ch, syscall.SIGHUP)
+		for range ch {
+			newCfg, err := config.Load(*cfgPath)
+			if err != nil {
+				log.Printf("reload: read: %v", err)
+				continue
+			}
+			if err := newCfg.Validate(); err != nil {
+				log.Printf("reload: validate: %v", err)
+				continue
+			}
+
+			// Runtime anwenden
+			web.ApplyRuntimeConfig(newCfg)
+			// Alben ersetzen
+			web.ReplaceAlbums(albums.NewRepo(newCfg.Albums))
+
+			log.Printf("reload: applied")
+		}
+	}()
 
 	log.Printf("gallery serving root=%s addr=%s", cfg.Server.Root, cfg.Server.Addr)
 	log.Fatal(srv.ListenAndServe())
