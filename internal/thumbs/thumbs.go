@@ -97,6 +97,7 @@ func (s *Service) getOrCreateBuild(srcAbs string) *build {
 	b := &build{}
 	b.wg.Add(1)
 	s.builds[srcAbs] = b
+	metrics.SetThumbsBuilding(len(s.builds))
 	s.mu.Unlock()
 
 	go func() {
@@ -107,6 +108,7 @@ func (s *Service) getOrCreateBuild(srcAbs string) *build {
 		b.err = s.build(srcAbs)
 		s.mu.Lock()
 		delete(s.builds, srcAbs)
+		metrics.SetThumbsBuilding(len(s.builds))
 		s.mu.Unlock()
 		if s.log.Enabled(logx.Debug) {
 			s.log.Debugf("build end   src=%q err=%v", srcAbs, b.err)
