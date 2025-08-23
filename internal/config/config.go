@@ -16,13 +16,14 @@ type Server struct {
 	Secret     string `yaml:"secret"`
 	CookieName string `yaml:"cookie_name"`
 	Title      string `yaml:"title"`
-	LogLevel   string `yaml:"log_level"` // "info" | "debug"
-	PerPage    int    `yaml:"per_page"`  // Standard-Bilder pro Seite
+	LogLevel   string `yaml:"log_level"`  // "info" | "debug" | "warn" | "error"
+	LogFormat  string `yaml:"log_format"` // "text" | "json"
+	PerPage    int    `yaml:"per_page"`
 }
 
 type LDAPGroupSearch struct {
 	BaseDN   string `yaml:"base_dn"`
-	FilterT  string `yaml:"filter_tpl"` // printf-like %s for username, %dn for user DN
+	FilterT  string `yaml:"filter_tpl"`
 	NameAttr string `yaml:"name_attr"`
 }
 
@@ -76,6 +77,9 @@ func (c *Config) Validate() error {
 	}
 	if c.Server.LogLevel == "" {
 		c.Server.LogLevel = "info"
+	}
+	if c.Server.LogFormat == "" {
+		c.Server.LogFormat = "text"
 	}
 	if c.Server.PerPage <= 0 {
 		c.Server.PerPage = 24

@@ -5,9 +5,10 @@ import (
 	"fmt"
 	"html/template"
 	"io/fs"
-	"log"
+	// "log"
 	"mime"
 	"net/http"
+	// "os"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -16,6 +17,7 @@ import (
 
 	"example.com/gallery/internal/albums"
 	"example.com/gallery/internal/config"
+	"example.com/gallery/internal/logx"
 	"example.com/gallery/internal/thumbs"
 )
 
@@ -42,9 +44,11 @@ type Server struct {
 	mux         *http.ServeMux
 	authEnabled bool
 	logDebug    bool
+	log         *logx.Logger
 }
 
 func NewServer(cfg config.Config, auth Authenticator, albumRepo albums.Repo, thumbsSvc *thumbs.Service) http.Handler {
+
 	tpl := template.Must(template.New("root").ParseFS(
 		uiFS,
 		"templates/layout.html",
@@ -64,7 +68,8 @@ func NewServer(cfg config.Config, auth Authenticator, albumRepo albums.Repo, thu
 		sess:        sess,
 		mux:         http.NewServeMux(),
 		authEnabled: !isNoAuth(auth),
-		logDebug:    strings.EqualFold(cfg.Server.LogLevel, "debug"),
+		// logDebug:    strings.EqualFold(cfg.Server.LogLevel, "debug"),
+		log: logx.Module("server"),
 	}
 
 	staticFS, _ := fs.Sub(uiFS, "static")
@@ -81,7 +86,7 @@ func NewServer(cfg config.Config, auth Authenticator, albumRepo albums.Repo, thu
 
 	if s.logDebug {
 		for _, tt := range s.tpl.Templates() {
-			log.Printf("tpl: %s", tt.Name())
+			s.log.Debugf("tpl: %s", tt.Name())
 		}
 		s.mux.HandleFunc("/debug/templates", func(w http.ResponseWriter, r *http.Request) {
 			var names []string
@@ -125,7 +130,7 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 		for _, vm := range vms {
 			keys = append(keys, vm.Key)
 		}
-		log.Printf("index(list-all): albums=%v", keys)
+		s.log.Debugf("index(list-all): albums=%v", keys)
 	}
 	data := map[string]any{
 		"Title":       "Albums",
@@ -136,9 +141,7 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	if err := s.tpl.ExecuteTemplate(w, "index.html", data); err != nil {
-		if s.logDebug {
-			log.Printf("render index.html: %v", err)
-		}
+		s.log.Errorf("render index.html: %v", err)
 		http.Error(w, "template error", 500)
 	}
 }
@@ -194,10 +197,8 @@ func (s *Server) handleAlbum(w http.ResponseWriter, r *http.Request) {
 		prevURL = fmt.Sprintf("/album/%s?page=%d&per=%d", al.Key, page-1, per)
 	}
 
-	if s.logDebug {
-		log.Printf("album: key=%s dir=%q total=%d page=%d per=%d slice=[%d:%d] hasNext=%v",
-			al.Key, root, total, page, per, start, end, hasNext)
-	}
+	s.log.Debugf("album: key=%s dir=%q total=%d page=%d per=%d slice=[%d:%d] hasNext=%v",
+		al.Key, root, total, page, per, start, end, hasNext)
 
 	// Fragment (nur Items) + nächste URL als Header für Lazy-Loading
 	if r.URL.Query().Get("fragment") == "1" {
@@ -211,9 +212,8 @@ func (s *Server) handleAlbum(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		data := map[string]any{"Album": al, "Items": items}
 		if err := s.tpl.ExecuteTemplate(w, "album_items.html", data); err != nil {
-			if s.logDebug {
-				log.Printf("render album_items.html: %v", err)
-			}
+			s.log.Errorf("render album_items.html: %v", err)
+
 			http.Error(w, "template error", 500)
 		}
 		return
@@ -237,9 +237,8 @@ func (s *Server) handleAlbum(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	if err := s.tpl.ExecuteTemplate(w, "album.html", data); err != nil {
-		if s.logDebug {
-			log.Printf("render album.html: %v", err)
-		}
+		s.log.Errorf("render album.html: %v", err)
+
 		http.Error(w, "template error", 500)
 	}
 }
@@ -288,13 +287,13 @@ func (s *Server) handleThumbs(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	if s.logDebug {
-		log.Printf("thumb: key=%s rel=%q src=%q", al.Key, rel, src)
-	}
+	s.log.Debugf("thumb: key=%s rel=%q src=%q", al.Key, rel, src)
+
 	s.thb.Serve(w, r, src)
 }
 
 func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
+	/* */
 	switch r.Method {
 	case "GET":
 		user, _ := s.sess.CurrentUser(r)
@@ -307,7 +306,13 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 			"Next":        r.URL.Query().Get("next"),
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		_ = s.tpl.ExecuteTemplate(w, "login.html", data)
+
+		if err := s.tpl.ExecuteTemplate(w, "login.html", data); err != nil {
+			s.log.Errorf("render login.html: %v", err)
+
+			http.Error(w, "template error", 500)
+		}
+
 	case "POST":
 		if err := r.ParseForm(); err != nil {
 			http.Error(w, "bad form", 400)
@@ -317,9 +322,11 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		p := r.Form.Get("password")
 		next := r.Form.Get("next")
 		user, groups, err := s.auth.Authenticate(u, p)
-		if s.logDebug && err != nil {
-			log.Printf("login: auth error for user=%q: %v", u, err)
+
+		if err != nil {
+			s.log.Errorf("login: auth error for user=%q: %v", u, err)
 		}
+
 		if err != nil || user == "" {
 			data := map[string]any{
 				"Title":       "Login",
@@ -330,7 +337,13 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 				"Next":        next,
 			}
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
-			_ = s.tpl.ExecuteTemplate(w, "login.html", data)
+
+			if err := s.tpl.ExecuteTemplate(w, "login.html", data); err != nil {
+				s.log.Errorf("render login.html: %v", err)
+
+				http.Error(w, "template error", 500)
+			}
+			// _ = s.tpl.ExecuteTemplate(w, "login.html", data)
 			return
 		}
 		s.sess.Set(w, r, Session{User: user, Groups: groups, Exp: time.Now().Add(24 * time.Hour).Unix()})
@@ -409,7 +422,7 @@ func (s *Server) logmw(next http.Handler) http.Handler {
 		if ip == "" {
 			ip = r.RemoteAddr
 		}
-		log.Printf(`ip=%q method=%s path=%q status=%d bytes=%d dur=%s user=%q ua=%q ref=%q`,
+		s.log.Infof(`ip=%q method=%s path=%q status=%d bytes=%d dur=%s user=%q ua=%q ref=%q`,
 			ip, r.Method, r.URL.RequestURI(), ww.status, ww.size, time.Since(start), user, ua, ref)
 	})
 }
@@ -443,3 +456,12 @@ func urlQueryEscape(s string) string {
 	}
 	return b.String()
 }
+
+/*
+func (s *Server) logf(format string, args ...any) {
+	// Hier einheitliches Format erzwingen
+	ts := time.Now().Format("2006-01-02 15:04:05")
+	line := fmt.Sprintf(format, args...)
+	s.logger.Printf("[%s] %s", ts, line)
+}
+*/
