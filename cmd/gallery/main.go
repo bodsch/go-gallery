@@ -11,6 +11,7 @@ import (
 	"example.com/gallery/internal/auth/ldapauth"
 	"example.com/gallery/internal/config"
 	"example.com/gallery/internal/logx"
+	"example.com/gallery/internal/metrics"
 	"example.com/gallery/internal/thumbs"
 	"example.com/gallery/internal/web"
 )
@@ -27,12 +28,24 @@ func main() {
 		log.Fatalf("config validate: %v", err)
 	}
 
-	// zentrales Logging
 	logx.Init(logx.Config{
-		Level:      cfg.Server.LogLevel,  // debug|info|warn|error
-		Format:     cfg.Server.LogFormat, // text|json
+		Level:      cfg.Server.LogLevel,
+		Format:     cfg.Server.LogFormat,
 		TimeLayout: time.RFC3339,
 	})
+
+	// Metrics
+	metrics.Init()
+	if cfg.Server.MetricsAddr != "" {
+		go func(addr string) {
+			mux := http.NewServeMux()
+			mux.Handle("/metrics", metrics.Handler())
+			log.Printf("metrics serving addr=%s", addr)
+			if err := http.ListenAndServe(addr, mux); err != nil {
+				log.Printf("metrics server error: %v", err)
+			}
+		}(cfg.Server.MetricsAddr)
+	}
 
 	albumRepo := albums.NewRepo(cfg.Albums)
 	thumbSvc := thumbs.New(cfg.Server.Root, 360, 360)
@@ -47,6 +60,7 @@ func main() {
 	}
 
 	handler := web.NewServer(cfg, authenticator, albumRepo, thumbSvc)
+	handler = metrics.WrapHTTP(handler)
 
 	srv := &http.Server{
 		Addr:              cfg.Server.Addr,

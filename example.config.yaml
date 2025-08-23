@@ -1,11 +1,13 @@
 server:
   addr: ":8080"
-  root: "/srv/gallery"            # absolute Pfad zu deinem Bilder-Root
+  root: "/usr/share/wallpapers"            # absolute Pfad zu deinem Bilder-Root
   log_level: "debug"              # info | debug
   log_format: json     # oder text
   secret: "change-me-32bytes-min" # HMAC-Secret für Session-Cookie
   cookie_name: "gal_sess"
   title: "Meine Galerie"
+  per_page: 20
+  metrics_addr: "127.0.0.0:9099"   # Prometheus unter /metrics
 
 ldap:
   addr: "ldap://127.0.0.1:389"    # glauth kompatibel

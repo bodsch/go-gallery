@@ -11,6 +11,7 @@ import (
 
 	"example.com/gallery/internal/config"
 	"example.com/gallery/internal/logx"
+	"example.com/gallery/internal/metrics"
 )
 
 type LDAPAuth struct {
@@ -45,6 +46,7 @@ func (l *LDAPAuth) Authenticate(username, password string) (string, []string, er
 		log.Debugf("trying user bind dn=%q", userDN)
 	}
 	if err := conn.Bind(userDN, password); err != nil {
+		metrics.LDAPBinds.WithLabelValues("error").Inc()
 		if l.dbg {
 			log.Debugf("direct bind failed dn=%q err=%v", userDN, err)
 		}
@@ -59,8 +61,11 @@ func (l *LDAPAuth) Authenticate(username, password string) (string, []string, er
 			return "", nil, fmt.Errorf("bind user(foundDN): %w", berr)
 		}
 		userDN = foundDN
-	} else if l.dbg {
-		log.Debugf("user bind ok dn=%q", userDN)
+	} else {
+		metrics.LDAPBinds.WithLabelValues("ok").Inc()
+		if l.dbg {
+			log.Debugf("user bind ok dn=%q", userDN)
+		}
 	}
 
 	// 2) Gruppen sammeln

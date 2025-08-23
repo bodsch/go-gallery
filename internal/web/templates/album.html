@@ -29,6 +29,7 @@
 
 {{ if .HasNext }}
 <link rel="next" href="{{ .NextURL }}">
+{{ end }}
 
 <script>
 (function(){
@@ -107,8 +108,5 @@
   mo.observe(grid, {childList:true});
 })();
 </script>
-
-{{ end }}
-
 {{ template "layout_end" . }}
 {{ end }}

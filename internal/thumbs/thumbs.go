@@ -20,6 +20,7 @@ import (
 	"golang.org/x/image/draw"
 
 	"example.com/gallery/internal/logx"
+	"example.com/gallery/internal/metrics"
 )
 
 type Service struct {
@@ -29,7 +30,7 @@ type Service struct {
 	maxH  int
 
 	mu     sync.Mutex
-	builds map[string]*build // key: abs src path
+	builds map[string]*build
 
 	log *logx.Logger
 }
@@ -53,36 +54,32 @@ func New(root string, maxW, maxH int) *Service {
 }
 
 func (s *Service) Serve(w http.ResponseWriter, r *http.Request, srcAbs string) error {
-	// Zugriff nur innerhalb des Roots erlauben
 	if !strings.HasPrefix(srcAbs, s.root) {
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return nil
 	}
 	thumb := s.thumbPath(srcAbs)
 
-	// Cache-Hit?
 	if fi, err := os.Stat(thumb); err == nil && fi.Mode().IsRegular() {
-		if s.log.Enabled(logx.Debug) {
-			s.log.Debugf("cache hit src=%q thumb=%q", srcAbs, thumb)
-		}
+		metrics.ThumbHits.Inc()
 		s.serveFile(w, r, thumb, fi)
 		return nil
 	}
 
-	// Singleflight: parallele Thumb-Anfragen bauen nur einmal
 	b := s.getOrCreateBuild(srcAbs)
 	start := time.Now()
 	b.wg.Wait()
 	if b.err != nil {
+		metrics.ThumbBuilds.WithLabelValues("error").Inc()
 		s.log.Warnf("build error src=%q err=%v", srcAbs, b.err)
 		http.Error(w, "thumb error", http.StatusInternalServerError)
 		return b.err
 	}
+	metrics.ThumbBuilds.WithLabelValues("ok").Inc()
 	if s.log.Enabled(logx.Debug) {
 		s.log.Debugf("built src=%q dur=%s", srcAbs, time.Since(start))
 	}
 
-	// Senden
 	if fi, err := os.Stat(thumb); err == nil {
 		s.serveFile(w, r, thumb, fi)
 		return nil
@@ -91,7 +88,6 @@ func (s *Service) Serve(w http.ResponseWriter, r *http.Request, srcAbs string) e
 	return nil
 }
 
-// getOrCreateBuild startet ggf. den Build in einem eigenen Goroutine.
 func (s *Service) getOrCreateBuild(srcAbs string) *build {
 	s.mu.Lock()
 	if b, ok := s.builds[srcAbs]; ok {
@@ -109,7 +105,6 @@ func (s *Service) getOrCreateBuild(srcAbs string) *build {
 			s.log.Debugf("build start src=%q", srcAbs)
 		}
 		b.err = s.build(srcAbs)
-		// Cleanup Eintrag, damit spätere Änderungen neu gebaut werden können
 		s.mu.Lock()
 		delete(s.builds, srcAbs)
 		s.mu.Unlock()
@@ -128,21 +123,6 @@ func (s *Service) thumbPath(srcAbs string) string {
 }
 
 func (s *Service) serveFile(w http.ResponseWriter, r *http.Request, path string, fi os.FileInfo) {
-	// schwaches ETag: Größe + mtime ns
-	etag := `W/"` + hex.EncodeToString(sha256.New().Sum([]byte(fi.ModTime().UTC().Format(time.RFC3339Nano)+":"+strconvFormatInt(fi.Size())))) + `"`
-
-	// Conditional GET
-	if inm := r.Header.Get("If-None-Match"); inm != "" && strings.Contains(inm, etag) {
-		w.WriteHeader(http.StatusNotModified)
-		return
-	}
-	if ims := r.Header.Get("If-Modified-Since"); ims != "" {
-		if t, err := http.ParseTime(ims); err == nil && fi.ModTime().Before(t.Add(1*time.Second)) {
-			w.WriteHeader(http.StatusNotModified)
-			return
-		}
-	}
-
 	f, err := os.Open(path)
 	if err != nil {
 		http.NotFound(w, r)
@@ -150,39 +130,32 @@ func (s *Service) serveFile(w http.ResponseWriter, r *http.Request, path string,
 	}
 	defer f.Close()
 
-	// Caching-Header
 	w.Header().Set("Content-Type", "image/jpeg")
-	w.Header().Set("Cache-Control", "public, max-age=604800, immutable") // 7 Tage
-	w.Header().Set("ETag", etag)
+	w.Header().Set("Cache-Control", "public, max-age=604800, immutable")
 	w.Header().Set("Last-Modified", fi.ModTime().UTC().Format(http.TimeFormat))
 
 	http.ServeContent(w, r, filepath.Base(path), fi.ModTime(), f)
 }
 
 func (s *Service) build(srcAbs string) error {
-	// Quelle öffnen
 	in, err := os.Open(srcAbs)
 	if err != nil {
 		return err
 	}
 	defer in.Close()
 
-	// dekodieren
 	img, _, err := image.Decode(in)
 	if err != nil {
 		return err
 	}
 
-	// Zielgröße berechnen
 	w := img.Bounds().Dx()
 	h := img.Bounds().Dy()
 	nw, nh := fit(w, h, s.maxW, s.maxH)
 
-	// skalieren
 	dst := image.NewRGBA(image.Rect(0, 0, nw, nh))
 	draw.CatmullRom.Scale(dst, dst.Bounds(), img, img.Bounds(), draw.Over, nil)
 
-	// schreiben (atomar)
 	outPath := s.thumbPath(srcAbs)
 	tmp := outPath + ".tmp"
 	out, err := os.Create(tmp)
@@ -212,34 +185,4 @@ func fit(w, h, mw, mh int) (int, int) {
 		r = 1
 	}
 	return int(float64(w)*r + 0.5), int(float64(h)*r + 0.5)
-}
-
-// --- kleine Helfer ---
-
-func strconvFormatInt(n int64) string {
-	// vermeidet zusätzliche strconv-Importe
-	return string(appendInt(nil, n))
-}
-
-func appendInt(dst []byte, n int64) []byte {
-	neg := n < 0
-	if neg {
-		n = -n
-	}
-	// max 19 Dezimalstellen für int64
-	var buf [20]byte
-	i := len(buf)
-	for {
-		i--
-		buf[i] = byte('0' + n%10)
-		n /= 10
-		if n == 0 {
-			break
-		}
-	}
-	if neg {
-		i--
-		buf[i] = '-'
-	}
-	return append(dst, buf[i:]...)
 }

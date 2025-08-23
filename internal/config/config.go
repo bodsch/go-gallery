@@ -11,14 +11,15 @@ import (
 )
 
 type Server struct {
-	Addr       string `yaml:"addr"`
-	Root       string `yaml:"root"`
-	Secret     string `yaml:"secret"`
-	CookieName string `yaml:"cookie_name"`
-	Title      string `yaml:"title"`
-	LogLevel   string `yaml:"log_level"`  // "info" | "debug" | "warn" | "error"
-	LogFormat  string `yaml:"log_format"` // "text" | "json"
-	PerPage    int    `yaml:"per_page"`
+	Addr        string `yaml:"addr"`
+	Root        string `yaml:"root"`
+	Secret      string `yaml:"secret"`
+	CookieName  string `yaml:"cookie_name"`
+	Title       string `yaml:"title"`
+	LogLevel    string `yaml:"log_level"`  // "info" | "debug" | "warn" | "error"
+	LogFormat   string `yaml:"log_format"` // "text" | "json"
+	PerPage     int    `yaml:"per_page"`
+	MetricsAddr string `yaml:"metrics_addr"` // z.B. ":9090"; leer = deaktiviert
 }
 
 type LDAPGroupSearch struct {
