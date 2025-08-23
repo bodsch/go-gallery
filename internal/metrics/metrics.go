@@ -32,14 +32,20 @@ var (
 	VisibleAlbums  = prometheus.NewGauge(prometheus.GaugeOpts{Name: "gallery_visible_albums", Help: "Albums visible on index for current request"})
 	ActiveSessions = prometheus.NewGauge(prometheus.GaugeOpts{Name: "gallery_active_sessions", Help: "Approx active sessions"})
 
-	// Cache-Metriken
+	// Cache
 	CacheFiles     = prometheus.NewGauge(prometheus.GaugeOpts{Name: "gallery_cache_files", Help: "Number of files in thumbnail cache"})
 	CacheSizeBytes = prometheus.NewGauge(prometheus.GaugeOpts{Name: "gallery_cache_size_bytes", Help: "Total size of thumbnail cache in bytes"})
 	CacheEvictions = prometheus.NewCounterVec(
-		prometheus.CounterOpts{Name: "gallery_cache_evictions_total", Help: "Cache evictions"},
+		prometheus.CounterOpts{Name: "gallery_cache_evictions_total", Help: "Cache evictions by reason"},
 		[]string{"reason"}, // ttl|lru|error
 	)
 	JanitorRuns = prometheus.NewCounter(prometheus.CounterOpts{Name: "gallery_cache_janitor_runs_total", Help: "Cache janitor runs"})
+
+	// Info-Gauge mit Label für das tatsächlich verwendete Cache-Verzeichnis
+	CacheInfo = prometheus.NewGaugeVec(
+		prometheus.GaugeOpts{Name: "gallery_cache_info", Help: "Static info about cache directory"},
+		[]string{"dir"},
+	)
 )
 
 func Init() {
@@ -48,7 +54,7 @@ func Init() {
 		ThumbHits, ThumbBuilds, ThumbsBuilding,
 		LDAPBinds,
 		VisibleAlbums, ActiveSessions,
-		CacheFiles, CacheSizeBytes, CacheEvictions, JanitorRuns,
+		CacheFiles, CacheSizeBytes, CacheEvictions, JanitorRuns, CacheInfo,
 	)
 }
 
@@ -71,8 +77,9 @@ func WrapHTTP(next http.Handler) http.Handler {
 	})
 }
 
-func SetVisibleAlbums(n int)    { VisibleAlbums.Set(float64(n)) }
-func SetActiveSessions(n int)   { ActiveSessions.Set(float64(n)) }
-func SetThumbsBuilding(n int)   { ThumbsBuilding.Set(float64(n)) }
-func SetCacheFiles(n int)       { CacheFiles.Set(float64(n)) }
-func SetCacheSizeBytes(n int64) { CacheSizeBytes.Set(float64(n)) }
+func SetVisibleAlbums(n int)     { VisibleAlbums.Set(float64(n)) }
+func SetActiveSessions(n int)    { ActiveSessions.Set(float64(n)) }
+func SetThumbsBuilding(n int)    { ThumbsBuilding.Set(float64(n)) }
+func SetCacheFiles(n int)        { CacheFiles.Set(float64(n)) }
+func SetCacheSizeBytes(n int64)  { CacheSizeBytes.Set(float64(n)) }
+func SetCacheInfoDir(dir string) { CacheInfo.WithLabelValues(dir).Set(1) }

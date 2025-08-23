@@ -1,3 +1,4 @@
+---
 server:
   addr: ":8080"
   root: "/usr/share/wallpapers"            # absolute Pfad zu deinem Bilder-Root
@@ -11,13 +12,12 @@ server:
   metrics_addr: "127.0.0.0:9099"   # Prometheus unter /metrics
   # thumb_cache_dir: /tmp/gallery
 
-thumbs:
+thumbnails:
   cache:
     dir: "/var/cache/gallery/thumbs"
-    ttl: "30d"
-    max_size: "10GiB"
+    ttl: "12h"
+    max_size: "10MiB"
   janitor_interval: "15m"
-
 
 ldap:
   addr: "ldap://127.0.0.1:389"    # glauth kompatibel

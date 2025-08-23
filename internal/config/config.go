@@ -16,7 +16,7 @@ type Config struct {
 	Server Server  `yaml:"server"`
 	LDAP   LDAP    `yaml:"ldap"`
 	Albums []Album `yaml:"albums"`
-	Thumbs Thumbs  `yaml:"thumbs"` // NEU
+	Thumbs Thumbs  `yaml:"thumbnails"` // NEU
 }
 
 type Server struct {

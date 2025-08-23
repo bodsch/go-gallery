@@ -36,6 +36,9 @@ func main() {
 		Format:     cfg.Server.LogFormat,
 		TimeLayout: time.RFC3339,
 	})
+	logMain := logx.Module("main")
+	logMain.Infof("cfg thumbs: dir=%q ttl=%q max=%q every=%q",
+		cfg.Thumbs.Cache.Dir, cfg.Thumbs.Cache.TTL, cfg.Thumbs.Cache.MaxSize, cfg.Thumbs.JanitorInterval)
 
 	metrics.Init()
 	if cfg.Server.MetricsAddr != "" {
@@ -52,7 +55,14 @@ func main() {
 	albumRepo := albums.NewRepo(cfg.Albums)
 
 	cacheDir := cfg.ResolveThumbCacheDir()
+	if cfg.Thumbs.Cache.Dir == "" {
+		logMain.Warnf("thumbs.cache.dir leer → Default %s", cacheDir)
+	} else {
+		logMain.Infof("thumbs.cache.dir konfiguriert: %s", cfg.Thumbs.Cache.Dir)
+	}
+
 	thumbSvc := thumbs.New(cfg.Server.Root, cacheDir, 360, 360)
+	metrics.SetCacheInfoDir(cacheDir)
 
 	ttl := cfg.ThumbTTL()
 	maxB := cfg.ThumbMaxBytes()
@@ -80,6 +90,9 @@ func main() {
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 
+	// Klar sichtbares Startlog inkl. Cache-Pfad
+	logMain.Infof("gallery serving root=%s cache=%s addr=%s", cfg.Server.Root, cacheDir, cfg.Server.Addr)
+
 	// SIGHUP → Config neu laden und anwenden
 	go func() {
 		ch := make(chan os.Signal, 1)
@@ -87,11 +100,11 @@ func main() {
 		for range ch {
 			newCfg, err := config.Load(*cfgPath)
 			if err != nil {
-				log.Printf("reload: read: %v", err)
+				logMain.Errorf("reload: read: %v", err)
 				continue
 			}
 			if err := newCfg.Validate(); err != nil {
-				log.Printf("reload: validate: %v", err)
+				logMain.Errorf("reload: validate: %v", err)
 				continue
 			}
 
@@ -100,10 +113,10 @@ func main() {
 			// Alben ersetzen
 			web.ReplaceAlbums(albums.NewRepo(newCfg.Albums))
 
-			log.Printf("reload: applied")
+			logMain.Infof("reload: applied")
 		}
 	}()
 
-	log.Printf("gallery serving root=%s addr=%s", cfg.Server.Root, cfg.Server.Addr)
+	logMain.Infof("gallery serving root=%s addr=%s", cfg.Server.Root, cfg.Server.Addr)
 	log.Fatal(srv.ListenAndServe())
 }
