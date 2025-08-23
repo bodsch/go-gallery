@@ -1,0 +1,72 @@
+package metrics
+
+import (
+	"net/http"
+	"strconv"
+	"time"
+
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/promhttp"
+)
+
+var (
+	HTTPRequests = prometheus.NewCounterVec(
+		prometheus.CounterOpts{Name: "gallery_http_requests_total", Help: "HTTP requests"},
+		[]string{"path", "method", "status"},
+	)
+	HTTPDuration = prometheus.NewHistogramVec(
+		prometheus.HistogramOpts{
+			Name:    "gallery_http_request_duration_seconds",
+			Help:    "HTTP request duration seconds",
+			Buckets: prometheus.DefBuckets,
+		},
+		[]string{"path", "method"},
+	)
+
+	ThumbHits      = prometheus.NewCounter(prometheus.CounterOpts{Name: "gallery_thumbs_cache_hits_total", Help: "Thumbnail cache hits"})
+	ThumbBuilds    = prometheus.NewCounterVec(prometheus.CounterOpts{Name: "gallery_thumbs_build_total", Help: "Thumbnail builds"}, []string{"result"}) // ok|error
+	ThumbsBuilding = prometheus.NewGauge(prometheus.GaugeOpts{Name: "gallery_thumbs_building", Help: "Currently building thumbnails"})
+
+	LDAPBinds = prometheus.NewCounterVec(prometheus.CounterOpts{Name: "gallery_ldap_binds_total", Help: "LDAP user binds"}, []string{"result"}) // ok|error
+
+	VisibleAlbums  = prometheus.NewGauge(prometheus.GaugeOpts{Name: "gallery_visible_albums", Help: "Albums visible on index for current request"})
+	ActiveSessions = prometheus.NewGauge(prometheus.GaugeOpts{Name: "gallery_active_sessions", Help: "Approx active sessions"})
+)
+
+func Init() {
+	prometheus.MustRegister(
+		HTTPRequests, HTTPDuration,
+		ThumbHits, ThumbBuilds, ThumbsBuilding,
+		LDAPBinds,
+		VisibleAlbums, ActiveSessions,
+	)
+}
+
+func Handler() http.Handler { return promhttp.Handler() }
+
+// WrapHTTP: Requests zählen + Dauer messen.
+func WrapHTTP(next http.Handler) http.Handler {
+	type rwc struct {
+		http.ResponseWriter
+		status int
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		start := time.Now()
+		ww := &rwc{ResponseWriter: w, status: 200}
+		// intercept WriteHeader
+		w = struct {
+			http.ResponseWriter
+		}{ww}
+		next.ServeHTTP(ww, r)
+		if ww.status == 0 {
+			ww.status = 200
+		}
+		HTTPRequests.WithLabelValues(r.URL.Path, r.Method, strconv.Itoa(ww.status)).Inc()
+		HTTPDuration.WithLabelValues(r.URL.Path, r.Method).Observe(time.Since(start).Seconds())
+	})
+}
+
+// Convenience
+func SetVisibleAlbums(n int)  { VisibleAlbums.Set(float64(n)) }
+func SetActiveSessions(n int) { ActiveSessions.Set(float64(n)) }
+func SetThumbsBuilding(n int) { ThumbsBuilding.Set(float64(n)) }

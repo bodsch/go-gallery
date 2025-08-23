@@ -18,6 +18,7 @@ import (
 	"example.com/gallery/internal/albums"
 	"example.com/gallery/internal/config"
 	"example.com/gallery/internal/logx"
+	"example.com/gallery/internal/metrics"
 	"example.com/gallery/internal/thumbs"
 )
 
@@ -132,6 +133,8 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 		}
 		s.log.Debugf("index(list-all): albums=%v", keys)
 	}
+	metrics.SetVisibleAlbums(len(vms))
+
 	data := map[string]any{
 		"Title":       "Albums",
 		"SiteTitle":   s.cfg.Server.Title,
