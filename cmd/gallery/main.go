@@ -10,6 +10,7 @@ import (
 	"example.com/gallery/internal/albums"
 	"example.com/gallery/internal/auth/ldapauth"
 	"example.com/gallery/internal/config"
+	"example.com/gallery/internal/logx"
 	"example.com/gallery/internal/thumbs"
 	"example.com/gallery/internal/web"
 )
@@ -26,13 +27,20 @@ func main() {
 		log.Fatalf("config validate: %v", err)
 	}
 
+	// zentrales Logging
+	logx.Init(logx.Config{
+		Level:      cfg.Server.LogLevel,  // debug|info|warn|error
+		Format:     cfg.Server.LogFormat, // text|json
+		TimeLayout: time.RFC3339,
+	})
+
 	albumRepo := albums.NewRepo(cfg.Albums)
 	thumbSvc := thumbs.New(cfg.Server.Root, 360, 360)
 
 	var authenticator web.Authenticator
 	if cfg.LDAP.Addr != "" && cfg.LDAP.UserDNTemplate != "" {
 		la := ldapauth.New(cfg.LDAP)
-		la.SetDebug(strings.EqualFold(cfg.Server.LogLevel, "debug")) // <- dbg an/aus
+		la.SetDebug(strings.EqualFold(cfg.Server.LogLevel, "debug"))
 		authenticator = la
 	} else {
 		authenticator = web.NoAuth{}
