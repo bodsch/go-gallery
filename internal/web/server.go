@@ -128,7 +128,7 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 		log.Printf("index(list-all): albums=%v", keys)
 	}
 	data := map[string]any{
-		"Title":       "Alben",
+		"Title":       "Albums",
 		"SiteTitle":   s.cfg.Server.Title,
 		"User":        user,
 		"Albums":      vms,

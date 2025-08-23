@@ -39,3 +39,17 @@ h1{font-size:1.25rem;margin:.5rem 0 1rem}
 .form input{width:100%;padding:.5rem;border-radius:8px;border:1px solid #2a2f35;background:#0e1116;color:var(--fg)}
 .form button{padding:.5rem .8rem;border-radius:10px;border:1px solid #2a2f35;background:#11161d;color:var(--fg)}
 .error{background:#3a0e12;border:1px solid #5b1a21;color:#f3c6c9;padding:.5rem;border-radius:8px}
+
+/* Lightbox */
+#lightbox { position: fixed; inset: 0; z-index: 9999; }
+.lb-backdrop { position: absolute; inset: 0; background: rgba(0,0,0,.8); }
+.lb-stage { position: absolute; inset: 0; display: grid; grid-template-columns: 1fr auto 1fr; grid-template-rows: auto 1fr auto; align-items: center; justify-items: center; padding: 1rem; }
+#lb-img { max-width: 95vw; max-height: 85vh; box-shadow: 0 10px 30px rgba(0,0,0,.5); border-radius: .5rem; grid-column: 1 / -1; grid-row: 2; }
+.lb-cap { color: #eee; margin-top: .5rem; grid-column: 1 / -1; grid-row: 3; }
+.lb-btn { position: absolute; top: 1rem; background: rgba(0,0,0,.6); color: #fff; border: 0; padding: .4rem .6rem; border-radius: .5rem; cursor: pointer; }
+.lb-close { right: 1rem; }
+.lb-prev, .lb-next { top: 50%; transform: translateY(-50%); font-size: 2rem; line-height: 1; padding: .2rem .6rem; }
+.lb-prev { left: 1rem; }
+.lb-next { right: 1rem; }
+.lb-btn:focus { outline: 2px solid #fff5; }
+
