@@ -1,11 +1,12 @@
 {{ define "login.html" }}
 {{ template "layout_start" . }}
-<h1>Anmelden</h1>
+<h1>Login</h1>
 <form method="post" class="form">
   {{ if .Error }}<div class="error">{{ .Error }}</div>{{ end }}
   <label>Nutzername <input name="username" autocomplete="username" required></label>
   <label>Passwort <input type="password" name="password" autocomplete="current-password" required></label>
   {{ if .Next }}<input type="hidden" name="next" value="{{ .Next }}">{{ end }}
+  {{ if .CSRF }}<input type="hidden" name="csrf" value="{{ .CSRF }}">{{ end }}
   <button type="submit">Login</button>
 </form>
 {{ template "layout_end" . }}

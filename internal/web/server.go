@@ -279,17 +279,32 @@ func (s *Server) handleAlbum(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
+		csrf := s.issueCSRF(w, r)
 		s.render(w, r, "login.html", map[string]any{
 			"Title":     "Anmelden",
 			"SiteTitle": s.cfg.Server.Title,
 			"Next":      r.URL.Query().Get("next"),
+			"CSRF":      csrf,
 		})
 		return
+
 	case http.MethodPost:
 		if err := r.ParseForm(); err != nil {
 			http.Error(w, "bad request", http.StatusBadRequest)
 			return
 		}
+		// CSRF prüfen
+		if !s.verifyCSRF(r, r.Form.Get("csrf")) {
+			s.render(w, r, "login.html", map[string]any{
+				"Title":     "Anmelden",
+				"SiteTitle": s.cfg.Server.Title,
+				"Next":      r.Form.Get("next"),
+				"Error":     "Ungültiges Formular. Bitte erneut versuchen.",
+				"CSRF":      s.issueCSRF(w, r),
+			})
+			return
+		}
+
 		username := strings.TrimSpace(r.Form.Get("username"))
 		password := r.Form.Get("password")
 		next := r.Form.Get("next")
@@ -299,24 +314,23 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 				"SiteTitle": s.cfg.Server.Title,
 				"Next":      next,
 				"Error":     "Bitte Nutzername und Passwort angeben.",
+				"CSRF":      s.issueCSRF(w, r),
 			})
 			return
 		}
+
 		u, groups, err := s.auth.Authenticate(username, password)
 		if err != nil || u == "" {
-			if err != nil {
-				s.log.Warnf(`login: auth error for user=%q: %v`, username, err)
-			} else {
-				s.log.Warnf(`login: invalid credentials user=%q`, username)
-			}
 			s.render(w, r, "login.html", map[string]any{
 				"Title":     "Anmelden",
 				"SiteTitle": s.cfg.Server.Title,
 				"Next":      next,
 				"Error":     "Anmeldung fehlgeschlagen.",
+				"CSRF":      s.issueCSRF(w, r),
 			})
 			return
 		}
+
 		s.sess.Set(w, r, Session{User: u, Groups: groups})
 		if next == "" {
 			next = "/"

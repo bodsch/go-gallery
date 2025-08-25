@@ -152,7 +152,12 @@ func TestLogin_SetsCookie_And_AllowsPrivateAlbum(t *testing.T) {
 	h := newHandler(t, root, cache, alb, auth)
 
 	// Login
-	rr := postForm(h, "/login", url.Values{"username": {"alice"}, "password": {"pw"}})
+	csrfCookie, token := getCSRF(t, h, "")
+	rr := postFormWithCookie(h, "/login", url.Values{
+		"username": {"alice"},
+		"password": {"pw"},
+		"csrf":     {token},
+	}, csrfCookie)
 	if rr.Code != http.StatusSeeOther {
 		t.Fatalf("login status=%d", rr.Code)
 	}
@@ -233,7 +238,13 @@ func TestIndex_AfterLogin_UsesDirectAlbumLinks(t *testing.T) {
 	h := newHandler(t, root, cache, alb, auth)
 
 	// Login
-	rr := postForm(h, "/login", url.Values{"username": {"alice"}, "password": {"pw"}})
+	csrfCookie, token := getCSRF(t, h, "")
+	rr := postFormWithCookie(h, "/login", url.Values{
+		"username": {"alice"},
+		"password": {"pw"},
+		"csrf":     {token},
+	}, csrfCookie)
+
 	if rr.Code != http.StatusSeeOther {
 		t.Fatalf("login status=%d", rr.Code)
 	}
