@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"example.com/gallery/internal/albums"
+	"example.com/gallery/internal/auth/htpasswd"
 	"example.com/gallery/internal/auth/ldapauth"
 	"example.com/gallery/internal/config"
 	"example.com/gallery/internal/logx"
@@ -38,7 +39,7 @@ func main() {
 		TimeLayout: time.RFC3339,
 	})
 	logMain := logx.Module("main")
-	logMain.Infof("cfg thumbs: dir=%q ttl=%q max=%q every=%q",
+	logMain.Debugf("cfg thumbs: dir=%q ttl=%q max=%q every=%q",
 		cfg.Thumbs.Cache.Dir, cfg.Thumbs.Cache.TTL, cfg.Thumbs.Cache.MaxSize, cfg.Thumbs.JanitorInterval)
 
 	metrics.Init()
@@ -46,9 +47,10 @@ func main() {
 		go func(addr string) {
 			mux := http.NewServeMux()
 			mux.Handle("/metrics", metrics.Handler())
-			log.Printf("metrics serving addr=%s", addr)
+			logMain.Debugf("metrics serving addr=%s", addr)
+
 			if err := http.ListenAndServe(addr, mux); err != nil {
-				log.Printf("metrics server error: %v", err)
+				logMain.Errorf("metrics server error: %v", err)
 			}
 		}(cfg.Server.MetricsAddr)
 	}
@@ -56,40 +58,38 @@ func main() {
 	albumRepo := albums.NewRepo(cfg.Albums)
 
 	cacheDir := cfg.ResolveThumbCacheDir()
-	if cfg.Thumbs.Cache.Dir == "" {
-		logMain.Warnf("thumbs.cache.dir leer → Default %s", cacheDir)
-	} else {
-		logMain.Infof("thumbs.cache.dir konfiguriert: %s", cfg.Thumbs.Cache.Dir)
-	}
-
 	thumbSvc := thumbs.New(cfg.Server.Root, cacheDir, 360, 360)
-	metrics.SetCacheInfoDir(cacheDir)
+	ttl, maxB, every := cfg.ThumbTTL(), cfg.ThumbMaxBytes(), cfg.ThumbJanitorEvery()
+	thumbSvc.EnableJanitor(ttl, maxB, every)
 
-	ttl := cfg.ThumbTTL()
-	maxB := cfg.ThumbMaxBytes()
-	every := cfg.ThumbJanitorEvery()
-
-	if ttl > 0 || maxB > 0 {
-		thumbSvc.EnableJanitor(ttl, maxB, every)
-	}
-
-	if cfg.Thumbs.Prewarm.Enabled {
-		var dirs []string
-		for _, a := range cfg.Albums {
-			dirs = append(dirs, filepath.Join(cfg.Server.Root, a.Dir))
+	// --- Auth-Auswahl: HTpasswd zuerst, dann LDAP; alles „named“ für Logging
+	var auths []web.Authenticator
+	if cfg.Authentication.HTPasswd.Path != "" {
+		ha, err := htpasswd.New(cfg.Authentication.HTPasswd)
+		if err != nil {
+			logMain.Errorf("htpasswd init: %v", err)
+		} else {
+			auths = append(auths, web.Named("htpasswd", ha))
+			logMain.Debugf("htpasswd enabled path=%s", cfg.Authentication.HTPasswd.Path)
 		}
-		thumbSvc.PrewarmDirs(dirs, cfg.Thumbs.Prewarm.PerAlbum, cfg.Thumbs.Prewarm.Total, cfg.Thumbs.Prewarm.Recursive, cfg.PrewarmDelay())
+	}
+	if cfg.Authentication.LDAP.Addr != "" && cfg.Authentication.LDAP.UserDNTemplate != "" {
+		la := ldapauth.New(cfg.Authentication.LDAP)
+		la.SetDebug(strings.EqualFold(cfg.Server.LogLevel, "debug"))
+		auths = append(auths, web.Named("ldap", la))
 	}
 
 	var authenticator web.Authenticator
-	if cfg.LDAP.Addr != "" && cfg.LDAP.UserDNTemplate != "" {
-		la := ldapauth.New(cfg.LDAP)
-		la.SetDebug(strings.EqualFold(cfg.Server.LogLevel, "debug"))
-		authenticator = la
-	} else {
+	switch len(auths) {
+	case 0:
 		authenticator = web.NoAuth{}
+	case 1:
+		authenticator = auths[0]
+	default:
+		authenticator = web.NewMultiAuth(auths...)
 	}
 
+	// --- Webserver
 	handler := web.NewServer(cfg, authenticator, albumRepo, thumbSvc)
 	handler = metrics.WrapHTTP(handler)
 
@@ -99,10 +99,7 @@ func main() {
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 
-	// Klar sichtbares Startlog inkl. Cache-Pfad
-	logMain.Infof("gallery serving root=%s cache=%s addr=%s", cfg.Server.Root, cacheDir, cfg.Server.Addr)
-
-	// SIGHUP → Config neu laden und anwenden
+	// SIGHUP Reload
 	go func() {
 		ch := make(chan os.Signal, 1)
 		signal.Notify(ch, syscall.SIGHUP)
@@ -116,16 +113,21 @@ func main() {
 				logMain.Errorf("reload: validate: %v", err)
 				continue
 			}
-
-			// Runtime anwenden
 			web.ApplyRuntimeConfig(newCfg)
-			// Alben ersetzen
 			web.ReplaceAlbums(albums.NewRepo(newCfg.Albums))
-
 			logMain.Infof("reload: applied")
 		}
 	}()
 
-	logMain.Infof("gallery serving root=%s addr=%s", cfg.Server.Root, cfg.Server.Addr)
+	// Prewarm
+	if cfg.Thumbs.Prewarm.Enabled {
+		var dirs []string
+		for _, a := range cfg.Albums {
+			dirs = append(dirs, filepath.Join(cfg.Server.Root, a.Dir))
+		}
+		thumbSvc.PrewarmDirs(dirs, cfg.Thumbs.Prewarm.PerAlbum, cfg.Thumbs.Prewarm.Total, cfg.Thumbs.Prewarm.Recursive, cfg.PrewarmDelay())
+	}
+
+	logMain.Infof("gallery serving root=%s cache=%s addr=%s", cfg.Server.Root, cacheDir, cfg.Server.Addr)
 	log.Fatal(srv.ListenAndServe())
 }

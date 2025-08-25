@@ -13,11 +13,11 @@ import (
 )
 
 type Config struct {
-	Server  Server  `yaml:"server"`
-	LDAP    LDAP    `yaml:"ldap"`
-	Albums  []Album `yaml:"albums"`
-	Thumbs  Thumbs  `yaml:"thumbnails"` // NEU
-	Session Session `yaml:"session"`    // NEU: Session-Optionen
+	Server         Server         `yaml:"server"`
+	Authentication Authentication `yaml:"authentication"`
+	Albums         []Album        `yaml:"albums"`
+	Thumbs         Thumbs         `yaml:"thumbnails"` // NEU
+	Session        Session        `yaml:"session"`    // NEU: Session-Optionen
 }
 
 type Server struct {
@@ -33,15 +33,24 @@ type Server struct {
 	ThumbCacheDir string `yaml:"thumb_cache_dir"` // NEU: zentrales Cache-Verzeichnis
 }
 
+type Authentication struct {
+	LDAP     LDAP     `yaml:"ldap"`
+	HTPasswd HTPasswd `yaml:"htpasswd"`
+}
+
 type LDAP struct {
-	Addr            string          `yaml:"addr"`                 //
-	StartTLS        bool            `yaml:"starttls"`             //
-	InsecureSkipTLS bool            `yaml:"insecure_skip_verify"` //
-	UserDNTemplate  string          `yaml:"user_dn_template"`     // z.B. "uid=%s,ou=users,dc=example,dc=org"
-	GroupsAttr      string          `yaml:"groups_attr"`          //
-	GroupSearch     LDAPGroupSearch `yaml:"group_search"`         //
-	BindDN          string          `yaml:"bind_dn"`              //
-	BindPassword    string          `yaml:"bind_password"`        //
+	Addr               string          `yaml:"addr"` //
+	StartTLS           bool            `yaml:"start_tls"`
+	StartTLSAlt        bool            `yaml:"starttls"`
+	Timeout            string          `yaml:"timeout"`
+	Debug              bool            `yaml:"debug"`
+	InsecureSkipVerify bool            `yaml:"insecure_skip_verify"`
+	SkipVerifyAlt      bool            `yaml:"skip_verify"`
+	UserDNTemplate     string          `yaml:"user_dn_template"` // z.B. "uid=%s,ou=users,dc=example,dc=org"
+	GroupsAttr         string          `yaml:"groups_attr"`      //
+	GroupSearch        LDAPGroupSearch `yaml:"group_search"`     //
+	BindDN             string          `yaml:"bind_dn"`          //
+	BindPassword       string          `yaml:"bind_password"`    //
 	/*
 		TODO
 		// Auth/Query-Filter und Attribute
@@ -71,6 +80,10 @@ type LDAPGroupSearch struct {
 	NameAttr string `yaml:"name_attr"`
 }
 
+type HTPasswd struct {
+	Path string `yaml:"path"`
+}
+
 type Album struct {
 	Key           string   `yaml:"key"`
 	Name          string   `yaml:"name"`
@@ -78,6 +91,7 @@ type Album struct {
 	Public        bool     `yaml:"public"`
 	RequireLogin  bool     `yaml:"require_login"`
 	RequireGroups []string `yaml:"require_groups"`
+	AllowUsers    []string `yaml:"allow_users"`
 }
 
 type Thumbs struct {
@@ -100,7 +114,6 @@ type Prewarm struct {
 	Delay     string `yaml:"delay"` // z.B. "3s"
 }
 
-// NEU
 type Session struct {
 	MaxAge      string `yaml:"max_age"`      // z.B. "24h"
 	IdleTimeout string `yaml:"idle_timeout"` // z.B. "30m"
@@ -111,14 +124,17 @@ type Session struct {
 /* -------------------------------------------------------------------------- */
 
 func Load(path string) (Config, error) {
+	var cfg Config
 	b, err := os.ReadFile(path)
 	if err != nil {
-		return Config{}, err
+		return cfg, err
 	}
-	var cfg Config
-	if err := yaml.Unmarshal(b, &cfg); err != nil {
-		return Config{}, err
+	dec := yaml.NewDecoder(strings.NewReader(string(b)))
+	dec.KnownFields(true)
+	if err := dec.Decode(&cfg); err != nil {
+		return cfg, fmt.Errorf("yaml decode: %w", err)
 	}
+	cfg.normalize()
 	return cfg, nil
 }
 
@@ -174,6 +190,41 @@ func (c *Config) Validate() error {
 	}
 	return nil
 }
+
+func (c *Config) normalize() {
+	if strings.TrimSpace(c.Thumbs.JanitorInterval) == "" {
+		c.Thumbs.JanitorInterval = "15m"
+	}
+	if !fieldSet(c.Session.RollingIdle) {
+		c.Session.RollingIdle = true
+	}
+	if !c.Authentication.LDAP.StartTLS && c.Authentication.LDAP.StartTLSAlt {
+		c.Authentication.LDAP.StartTLS = true
+	}
+	if !c.Authentication.LDAP.InsecureSkipVerify && c.Authentication.LDAP.SkipVerifyAlt {
+		c.Authentication.LDAP.InsecureSkipVerify = true
+	}
+	// if c.Authentication.LDAP.UsernameAttr == "" {
+	// 	c.Authentication.LDAP.UsernameAttr = "uid"
+	// }
+	// if c.Authentication.LDAP.MemberOfAttr == "" {
+	// 	c.Authentication.LDAP.MemberOfAttr = "memberOf"
+	// }
+	// if c.Authentication.LDAP.GroupAttr == "" {
+	// 	c.Authentication.LDAP.GroupAttr = "cn"
+	// }
+	if strings.TrimSpace(c.Authentication.LDAP.Timeout) == "" {
+		c.Authentication.LDAP.Timeout = "5s"
+	}
+	if !c.Authentication.LDAP.StartTLS && c.Authentication.LDAP.StartTLSAlt {
+		c.Authentication.LDAP.StartTLS = true
+	}
+	if !c.Authentication.LDAP.InsecureSkipVerify && c.Authentication.LDAP.SkipVerifyAlt {
+		c.Authentication.LDAP.InsecureSkipVerify = true
+	}
+}
+
+func fieldSet(b bool) bool { return b }
 
 // ---- Thumbs Helpers (neu, mit Fallback auf alte Felder) ----
 

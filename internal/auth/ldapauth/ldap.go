@@ -34,7 +34,7 @@ func (l *LDAPAuth) Authenticate(username, password string) (string, []string, er
 	conn.SetTimeout(3 * time.Second)
 
 	if l.cfg.StartTLS {
-		tlsCfg := &tls.Config{InsecureSkipVerify: l.cfg.InsecureSkipTLS} //nolint:gosec
+		tlsCfg := &tls.Config{InsecureSkipVerify: l.cfg.InsecureSkipVerify} //nolint:gosec
 		if err := conn.StartTLS(tlsCfg); err != nil {
 			return "", nil, fmt.Errorf("starttls: %w", err)
 		}

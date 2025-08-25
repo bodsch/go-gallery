@@ -7,32 +7,18 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"time"
 
-	"example.com/gallery/internal/albums"
 	"example.com/gallery/internal/config"
 	"example.com/gallery/internal/logx"
 	"example.com/gallery/internal/metrics"
 	"example.com/gallery/internal/thumbs"
 )
 
-// Auth
-type Authenticator interface {
-	Authenticate(username, password string) (string, []string, error)
-}
-type NoAuth struct{}
-
-func (NoAuth) Authenticate(username, password string) (string, []string, error) {
-	return "", nil, fmt.Errorf("auth disabled")
-}
-
-// nur die Methoden, die wir wirklich nutzen
 type albumStore interface {
-	All() []albums.Album
-	Get(key string) (albums.Album, bool)
+	All() []config.Album
+	Get(key string) (config.Album, bool)
 }
 
-// singleton für Reload
 var instance *Server
 
 type Server struct {
@@ -43,31 +29,27 @@ type Server struct {
 	authEnabled bool
 	tpl         *template.Template
 	log         *logx.Logger
-
-	thumbs *thumbs.Service
-	mux    *http.ServeMux
+	thumbs      *thumbs.Service
+	mux         *http.ServeMux
 }
 
 func NewServer(cfg config.Config, auth Authenticator, repo albumStore, thumbSvc *thumbs.Service) http.Handler {
 	sess := NewSessionManager(cfg.Server.Secret, cfg.Server.CookieName)
-	// Session-Optionen aus Config anwenden
 	opts := SessionOptions{
 		MaxAge:      cfg.SessionMaxAge(),
 		IdleTimeout: cfg.SessionIdle(),
 		RenewBefore: cfg.SessionRenew(),
 		RollingIdle: cfg.SessionRolling(),
 	}
-	// 0-Werte bedeuten: Manager-Defaults beibehalten
 	if opts.MaxAge > 0 || opts.IdleTimeout > 0 || opts.RenewBefore > 0 || !opts.RollingIdle {
-		// RollingIdle default ist true; wenn false konfiguriert → setzen
 		if opts.MaxAge == 0 {
-			opts.MaxAge = 24 * 60 * 60 * 1e9 // fallback 24h
+			opts.MaxAge = 24 * 60 * 60 * 1e9
 		}
 		if opts.IdleTimeout == 0 {
-			opts.IdleTimeout = 30 * 60 * 1e9 // fallback 30m
+			opts.IdleTimeout = 30 * 60 * 1e9
 		}
 		if opts.RenewBefore == 0 {
-			opts.RenewBefore = 5 * 60 * 1e9 // fallback 5m
+			opts.RenewBefore = 5 * 60 * 1e9
 		}
 		sess.SetOptions(opts)
 	}
@@ -77,15 +59,13 @@ func NewServer(cfg config.Config, auth Authenticator, repo albumStore, thumbSvc 
 		alb:         repo,
 		sess:        sess,
 		auth:        auth,
-		authEnabled: !(auth == nil || auth == (NoAuth{})),
+		authEnabled: true,
 		log:         logx.Module("web"),
 		thumbs:      thumbSvc,
 		mux:         http.NewServeMux(),
 	}
 
-	// Templates
-	tpl := template.New("root")
-	tpl.Funcs(template.FuncMap{
+	tpl := template.New("root").Funcs(template.FuncMap{
 		"safe": func(s string) template.HTML { return template.HTML(s) },
 	})
 	t, err := tpl.ParseGlob(filepath.Join("internal/web/templates/*.html"))
@@ -94,7 +74,6 @@ func NewServer(cfg config.Config, auth Authenticator, repo albumStore, thumbSvc 
 	}
 	s.tpl = t
 
-	// Routen
 	s.mux.Handle("/static/", http.StripPrefix("/static/", http.FileServer(http.Dir("internal/web/static"))))
 	s.mux.HandleFunc("/", s.handleIndex)
 	s.mux.HandleFunc("/album/", s.handleAlbum)
@@ -102,64 +81,62 @@ func NewServer(cfg config.Config, auth Authenticator, repo albumStore, thumbSvc 
 	s.mux.HandleFunc("/logout", s.handleLogout)
 	s.mux.HandleFunc("/thumbs/", s.handleThumbs)
 	s.mux.HandleFunc("/files/", s.handleFiles)
-
-	// Debug
 	s.mux.HandleFunc("/debug/albums", s.debugAlbums)
 	s.mux.HandleFunc("/debug/render/", s.debugRender)
 
 	instance = s
 
-	// Middleware: Session ggf. refreshen vor dynamischen Routen
-	refreshMw := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p := r.URL.Path
 		switch {
 		case strings.HasPrefix(p, "/static/"),
 			p == "/metrics",
 			p == "/favicon.ico",
 			p == "/login":
-			// kein Refresh
 		default:
 			s.sess.MaybeRefresh(w, r)
 		}
 		s.mux.ServeHTTP(w, r)
 	})
-	return refreshMw
 }
 
 func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 	user, groups := s.sess.CurrentUser(r)
-	als := visibleAlbums(s.alb, user, groups, s.authEnabled)
+	all := s.alb.All()
 
-	type albumView struct {
-		Key           string
-		Name          string
-		Public        bool
-		RequireLogin  bool
-		RequireGroups []string
-		Locked        bool
+	// nur Alben anzeigen, die dieser Nutzer sehen darf
+	vis := make([]config.Album, 0, len(all))
+	for _, al := range all {
+		if canSee(user, groups, al) {
+			vis = append(vis, al)
+		}
 	}
 
-	views := make([]albumView, 0, len(als))
-	for _, al := range als {
-		locked := (!al.Public) || al.RequireLogin || (len(al.RequireGroups) > 0)
+	type albumView struct {
+		Key          string
+		Name         string
+		Public       bool
+		RequireLogin bool
+		Locked       bool // optional für Styling, nicht für Link-Logik
+	}
+
+	views := make([]albumView, 0, len(vis))
+	for _, al := range vis {
 		views = append(views, albumView{
-			Key:           al.Key,
-			Name:          al.Name,
-			Public:        al.Public,
-			RequireLogin:  al.RequireLogin,
-			RequireGroups: al.RequireGroups,
-			Locked:        locked,
+			Key:          al.Key,
+			Name:         al.Name,
+			Public:       al.Public,
+			RequireLogin: al.RequireLogin,
+			Locked:       !al.Public, // nur Optik (🔒), Link geht immer direkt aufs Album
 		})
 	}
 
 	if s.log != nil && s.log.Enabled(logx.Debug) {
 		keys := make([]string, 0, len(views))
-		hrefs := make([]string, 0, len(views))
 		for _, v := range views {
 			keys = append(keys, v.Key)
-			hrefs = append(hrefs, "/album/"+v.Key)
 		}
-		s.log.Debugf("index: visible_albums=%d keys=%v hrefs(sample)=%v", len(views), keys, hrefs)
+		s.log.Debugf("index: visible_albums=%d keys=%v", len(views), keys)
 	}
 	metrics.SetVisibleAlbums(len(views))
 
@@ -167,8 +144,8 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 		"Title":       s.cfg.Server.Title,
 		"SiteTitle":   s.cfg.Server.Title,
 		"User":        user,
-		"Albums":      views, // wichtig: Views mit Locked
-		"AuthEnabled": s.authEnabled,
+		"Albums":      views,
+		"AuthEnabled": true,
 	}
 	if err := s.tpl.ExecuteTemplate(w, "index.html", data); err != nil {
 		if s.log != nil {
@@ -179,17 +156,45 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleAlbum(w http.ResponseWriter, r *http.Request) {
+	// Key robust extrahieren: /album/<key>[/*] → <key>
 	rest := strings.TrimPrefix(r.URL.Path, "/album/")
-	key := firstSegment(rest) // aus files.go vorhanden
+	rest = strings.Trim(rest, "/")
+	if rest == "" {
+		http.NotFound(w, r)
+		return
+	}
+	key := rest // nur erstes Segment nutzen, wenn nötig:
+	if i := strings.IndexByte(key, '/'); i >= 0 {
+		key = key[:i]
+	}
+
 	al, ok := s.alb.Get(key)
 	if !ok {
+		if s.log != nil {
+			s.log.Warnf(`album: not found key=%q path=%q`, key, r.URL.Path)
+		}
 		http.NotFound(w, r)
 		return
 	}
 
 	user, groups := s.sess.CurrentUser(r)
-	if !albums.CanSee(user, groups, al) {
-		http.Redirect(w, r, "/login?next="+urlQueryEscape("/album/"+al.Key), http.StatusSeeOther)
+
+	// Entscheidungslog geordnet ausgeben
+	if s.log != nil && s.log.Enabled(logx.Debug) {
+		s.log.Debugf(`auth: user=%q groups=%v album={key=%q public=%v require_login=%v require_groups=%v allow_users=%v}`,
+			user, groups, al.Key, al.Public, al.RequireLogin, al.RequireGroups, al.AllowUsers)
+	}
+
+	if !canSee(user, groups, al) {
+		// Unterscheide: nicht eingeloggt vs. keine Berechtigung
+		if user == "" {
+			http.Redirect(w, r, "/login?next="+urlQueryEscape(r.URL.RequestURI()), http.StatusSeeOther)
+			return
+		}
+		if s.log != nil {
+			s.log.Warnf(`album: forbidden user=%q key=%q`, user, al.Key)
+		}
+		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}
 
@@ -220,9 +225,7 @@ func (s *Server) handleAlbum(w http.ResponseWriter, r *http.Request) {
 
 	hasNext := end < total
 	hasPrev := page > 1
-
-	nextURL := ""
-	prevURL := ""
+	nextURL, prevURL := "", ""
 	if hasNext {
 		nextURL = fmt.Sprintf("/album/%s?page=%d&per=%d", al.Key, page+1, per)
 	}
@@ -235,7 +238,6 @@ func (s *Server) handleAlbum(w http.ResponseWriter, r *http.Request) {
 			al.Key, root, total, page, per, start, end, hasNext)
 	}
 
-	// Prewarm: fehlende Thumbs der aktuellen Seite asynchron bauen
 	for _, it := range items {
 		src := filepath.Join(root, it.RelPath)
 		s.thumbs.Schedule(src)
@@ -249,8 +251,7 @@ func (s *Server) handleAlbum(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("X-Next-URL", "")
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		data := map[string]any{"Album": al, "Items": items}
-		if err := s.tpl.ExecuteTemplate(w, "album_items.html", data); err != nil {
+		if err := s.tpl.ExecuteTemplate(w, "album_items.html", map[string]any{"Album": al, "Items": items}); err != nil {
 			if s.log != nil {
 				s.log.Errorf("render album_items.html: %v", err)
 			}
@@ -259,8 +260,7 @@ func (s *Server) handleAlbum(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Vollseite
-	data := map[string]any{
+	if err := s.tpl.ExecuteTemplate(w, "album.html", map[string]any{
 		"Title":       al.Name,
 		"SiteTitle":   s.cfg.Server.Title,
 		"User":        user,
@@ -274,8 +274,7 @@ func (s *Server) handleAlbum(w http.ResponseWriter, r *http.Request) {
 		"NextURL":     nextURL,
 		"PrevURL":     prevURL,
 		"AuthEnabled": s.authEnabled,
-	}
-	if err := s.tpl.ExecuteTemplate(w, "album.html", data); err != nil {
+	}); err != nil {
 		if s.log != nil {
 			s.log.Errorf("render album.html: %v", err)
 		}
@@ -286,36 +285,52 @@ func (s *Server) handleAlbum(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
-		data := map[string]any{
-			"Title":       "Login",
-			"SiteTitle":   s.cfg.Server.Title,
-			"AuthEnabled": s.authEnabled,
-		}
-		if err := s.tpl.ExecuteTemplate(w, "login.html", data); err != nil {
-			if s.log != nil {
-				s.log.Errorf("render login: %v", err)
-			}
-			http.Error(w, "template error", 500)
-		}
+		s.render(w, r, "login.html", map[string]any{
+			"Title":     "Anmelden",
+			"SiteTitle": s.cfg.Server.Title,
+			"Next":      r.URL.Query().Get("next"),
+		})
+		return
 	case http.MethodPost:
-		_ = r.ParseForm()
-		user := r.FormValue("username")
-		pass := r.FormValue("password")
-		if u, g, err := s.auth.Authenticate(user, pass); err == nil {
-			exp := time.Now().Add(24 * time.Hour).Unix()
-			s.sess.Set(w, r, Session{User: u, Groups: g, Exp: exp})
-			next := r.FormValue("next")
-			if next == "" {
-				next = "/"
-			}
-			http.Redirect(w, r, next, http.StatusSeeOther)
-		} else {
-			if s.log != nil {
-				s.log.Warnf("login: auth error for user=%q: %v", user, err)
-			}
-			http.Redirect(w, r, "/login", http.StatusSeeOther)
+		if err := r.ParseForm(); err != nil {
+			http.Error(w, "bad request", http.StatusBadRequest)
+			return
 		}
+		username := strings.TrimSpace(r.Form.Get("username"))
+		password := r.Form.Get("password")
+		next := r.Form.Get("next")
+		if username == "" || password == "" {
+			s.render(w, r, "login.html", map[string]any{
+				"Title":     "Anmelden",
+				"SiteTitle": s.cfg.Server.Title,
+				"Next":      next,
+				"Error":     "Bitte Nutzername und Passwort angeben.",
+			})
+			return
+		}
+		u, groups, err := s.auth.Authenticate(username, password)
+		if err != nil || u == "" {
+			if err != nil {
+				s.log.Warnf(`login: auth error for user=%q: %v`, username, err)
+			} else {
+				s.log.Warnf(`login: invalid credentials user=%q`, username)
+			}
+			s.render(w, r, "login.html", map[string]any{
+				"Title":     "Anmelden",
+				"SiteTitle": s.cfg.Server.Title,
+				"Next":      next,
+				"Error":     "Anmeldung fehlgeschlagen.",
+			})
+			return
+		}
+		s.sess.Set(w, r, Session{User: u, Groups: groups})
+		if next == "" {
+			next = "/"
+		}
+		http.Redirect(w, r, next, http.StatusSeeOther)
+		return
 	}
+	http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 }
 
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
@@ -345,8 +360,8 @@ func (s *Server) handleFiles(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) debugAlbums(w http.ResponseWriter, r *http.Request) {
 	for _, al := range s.alb.All() {
-		fmt.Fprintf(w, "key=%s name=%q dir=%q abs=%q href=/album/%s public=%v count=%d\n",
-			al.Key, al.Name, al.Dir, filepath.Join(s.cfg.Server.Root, al.Dir), al.Key, al.Public, len(listImages(filepath.Join(s.cfg.Server.Root, al.Dir))))
+		fmt.Fprintf(w, "key=%s name=%q dir=%q abs=%q href=/album/%s public=%v\n",
+			al.Key, al.Name, al.Dir, filepath.Join(s.cfg.Server.Root, al.Dir), al.Key, al.Public)
 	}
 }
 
@@ -364,7 +379,7 @@ func (s *Server) debugRender(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// Helpers
+// ---------------- helpers ----------------
 
 type rwc struct {
 	http.ResponseWriter
@@ -386,14 +401,61 @@ func urlQueryEscape(s string) string {
 	return repl.Replace(s)
 }
 
-// lokale Berechnung der sichtbaren Alben
-func visibleAlbums(repo albumStore, user string, groups []string, authEnabled bool) []albums.Album {
-	all := repo.All()
-	out := make([]albums.Album, 0, len(all))
-	for _, al := range all {
-		if albums.CanSee(user, groups, al) {
-			out = append(out, al)
+func (s *Server) render(w http.ResponseWriter, r *http.Request, name string, data map[string]any) {
+	if _, ok := data["Title"]; !ok {
+		data["Title"] = s.cfg.Server.Title
+	}
+	if _, ok := data["SiteTitle"]; !ok {
+		data["SiteTitle"] = s.cfg.Server.Title
+	}
+	if err := s.tpl.ExecuteTemplate(w, name, data); err != nil {
+		if s.log != nil {
+			s.log.Errorf("render %s: %v", name, err)
+		}
+		http.Error(w, "template error", http.StatusInternalServerError)
+	}
+}
+
+// Zugriff prüfen: Public → ok. Sonst Login nötig. Dann AllowUsers, Gruppen oder „nur Login“.
+func canSee(user string, groups []string, al config.Album) bool {
+	if al.Public {
+		return true
+	}
+	if user == "" {
+		return false
+	}
+	if len(al.AllowUsers) > 0 && contains(al.AllowUsers, user) {
+		return true
+	}
+	if len(al.RequireGroups) > 0 && intersects(groups, al.RequireGroups) {
+		return true
+	}
+	if al.RequireLogin && len(al.RequireGroups) == 0 {
+		return true
+	}
+	return false
+}
+
+func contains(xs []string, s string) bool {
+	for _, v := range xs {
+		if v == s {
+			return true
 		}
 	}
-	return out
+	return false
+}
+func intersects(a, b []string) bool {
+	if len(a) == 0 || len(b) == 0 {
+		return false
+	}
+	set := make(map[string]struct{}, len(a))
+	for _, x := range a {
+		set[x] = struct{}{}
+	}
+	for _, y := range b {
+		if _, ok := set[y]; ok {
+			return true
+		}
+	}
+	return false
 }
