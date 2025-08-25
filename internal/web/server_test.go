@@ -33,8 +33,15 @@ func (a *stubAuth) Authenticate(u, p string) (string, []string, error) {
 
 type stubAlbums struct{ all []config.Album }
 
-func (s *stubAlbums) All() []config.Album                         { return append([]config.Album(nil), s.all...) }
-func (s *stubAlbums) Get(key string) (config.Album, bool)         { for _, a := range s.all { if a.Key == key { return a, true } }; return config.Album{}, false }
+func (s *stubAlbums) All() []config.Album { return append([]config.Album(nil), s.all...) }
+func (s *stubAlbums) Get(key string) (config.Album, bool) {
+	for _, a := range s.all {
+		if a.Key == key {
+			return a, true
+		}
+	}
+	return config.Album{}, false
+}
 
 // ---- Test helpers ----
 
@@ -50,14 +57,20 @@ func tmpGallery(t *testing.T) (root string, cache string, cleanup func()) {
 	// Dummy-Bilder (Decoder egal, listImages prüft nur Suffix)
 	for i := 0; i < 3; i++ {
 		fn := filepath.Join(dir, "public", "img_"+time.Now().Format("150405")+".jpg")
-		if err := os.WriteFile(fn, []byte("jpg"), 0o644); err != nil { t.Fatal(err) }
+		if err := os.WriteFile(fn, []byte("jpg"), 0o644); err != nil {
+			t.Fatal(err)
+		}
 	}
 	for i := 0; i < 2; i++ {
 		fn := filepath.Join(dir, "private", "img_"+time.Now().Format("150405")+".jpg")
-		if err := os.WriteFile(fn, []byte("jpg"), 0o644); err != nil { t.Fatal(err) }
+		if err := os.WriteFile(fn, []byte("jpg"), 0o644); err != nil {
+			t.Fatal(err)
+		}
 	}
 	cache = filepath.Join(dir, ".cache_thumbs")
-	if err := os.MkdirAll(cache, 0o755); err != nil { t.Fatal(err) }
+	if err := os.MkdirAll(cache, 0o755); err != nil {
+		t.Fatal(err)
+	}
 	return dir, cache, func() { _ = os.RemoveAll(dir) }
 }
 
@@ -90,7 +103,9 @@ func postForm(h http.Handler, path string, vals url.Values) *httptest.ResponseRe
 
 func get(h http.Handler, path string, cookie string) *httptest.ResponseRecorder {
 	req := httptest.NewRequest(http.MethodGet, path, nil)
-	if cookie != "" { req.Header.Set("Cookie", cookie) }
+	if cookie != "" {
+		req.Header.Set("Cookie", cookie)
+	}
 	rr := httptest.NewRecorder()
 	h.ServeHTTP(rr, req)
 	return rr
@@ -147,7 +162,10 @@ func TestLogin_SetsCookie_And_AllowsPrivateAlbum(t *testing.T) {
 	}
 	var sessCookie string
 	for _, c := range cookies {
-		if strings.HasPrefix(c, "gal_sess=") { sessCookie = strings.Split(c, ";")[0]; break }
+		if strings.HasPrefix(c, "gal_sess=") {
+			sessCookie = strings.Split(c, ";")[0]
+			break
+		}
 	}
 	if sessCookie == "" {
 		t.Fatal("session cookie not found")
@@ -221,7 +239,10 @@ func TestIndex_AfterLogin_UsesDirectAlbumLinks(t *testing.T) {
 	}
 	var sessCookie string
 	for _, c := range rr.Header().Values("Set-Cookie") {
-		if strings.HasPrefix(c, "gal_sess=") { sessCookie = strings.Split(c, ";")[0]; break }
+		if strings.HasPrefix(c, "gal_sess=") {
+			sessCookie = strings.Split(c, ";")[0]
+			break
+		}
 	}
 	if sessCookie == "" {
 		t.Fatal("session cookie not found")

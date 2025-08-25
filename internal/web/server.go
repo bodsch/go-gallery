@@ -65,18 +65,18 @@ func NewServer(cfg config.Config, auth Authenticator, repo albumStore, thumbSvc 
 		mux:         http.NewServeMux(),
 	}
 
-        tpl := template.New("root").Funcs(template.FuncMap{
-        	"safe": func(s string) template.HTML {
+	tpl := template.New("root").Funcs(template.FuncMap{
+		"safe": func(s string) template.HTML {
 			return template.HTML(s)
 		},
-        })
-        t, err := tpl.ParseFS(templatesFS, "templates/*.html")
-        if err != nil {
-        	panic(err)
-        }
-        s.tpl = t
+	})
+	t, err := tpl.ParseFS(templatesFS, "templates/*.html")
+	if err != nil {
+		panic(err)
+	}
+	s.tpl = t
 
-	s.mux.Handle("/static/", http.StripPrefix("/static/", http.FileServer(http.FS(staticFS))))
+	s.mux.Handle("/static/", http.StripPrefix("/static/", http.FileServer(http.FS(StaticFS))))
 	s.mux.HandleFunc("/", s.handleIndex)
 	s.mux.HandleFunc("/album", s.handleAlbumRoot)
 	s.mux.HandleFunc("/album/", s.handleAlbum)
@@ -84,6 +84,8 @@ func NewServer(cfg config.Config, auth Authenticator, repo albumStore, thumbSvc 
 	s.mux.HandleFunc("/logout", s.handleLogout)
 	s.mux.HandleFunc("/thumbs/", s.handleThumbs)
 	s.mux.HandleFunc("/files/", s.handleFiles)
+	s.mux.HandleFunc("/healthz", s.handleHealthz)
+	s.mux.HandleFunc("/readyz", s.handleReadyz)
 	s.mux.HandleFunc("/debug/albums", s.debugAlbums)
 	s.mux.HandleFunc("/debug/render/", s.debugRender)
 

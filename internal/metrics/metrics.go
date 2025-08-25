@@ -13,7 +13,7 @@ var (
 	HTTPRequests = prometheus.NewCounterVec(
 		prometheus.CounterOpts{
 			Namespace: "gallery",
-			Name:      "gallery_http_requests_total",
+			Name:      "http_requests_total",
 			Help:      "HTTP requests",
 		},
 		[]string{"method", "path", "status"},
@@ -29,17 +29,17 @@ var (
 			[]string{"path", "method"},
 		)
 	*/
-	ThumbHits = prometheus.NewCounter(
+	ThumbsCacheHits = prometheus.NewCounter(
 		prometheus.CounterOpts{
 			Namespace: "gallery",
-			Name:      "gallery_thumbs_cache_hits_total",
+			Name:      "thumbs_cache_hits_total",
 			Help:      "Thumbnail cache hits",
 		},
 	)
 	ThumbBuilds = prometheus.NewCounterVec(
 		prometheus.CounterOpts{
 			Namespace: "gallery",
-			Name:      "gallery_thumbs_build_total",
+			Name:      "thumbs_build_total",
 			Help:      "Thumbnail builds",
 		},
 		[]string{"result"},
@@ -47,7 +47,7 @@ var (
 	ThumbsBuilding = prometheus.NewGauge(
 		prometheus.GaugeOpts{
 			Namespace: "gallery",
-			Name:      "gallery_thumbs_building",
+			Name:      "thumbs_building",
 			Help:      "Currently building thumbnails",
 		},
 	)
@@ -55,7 +55,7 @@ var (
 	LDAPBinds = prometheus.NewCounterVec(
 		prometheus.CounterOpts{
 			Namespace: "gallery",
-			Name:      "gallery_ldap_binds_total",
+			Name:      "ldap_binds_total",
 			Help:      "LDAP user binds",
 		},
 		[]string{"result"},
@@ -64,14 +64,14 @@ var (
 	VisibleAlbums = prometheus.NewGauge(
 		prometheus.GaugeOpts{
 			Namespace: "gallery",
-			Name:      "gallery_visible_albums",
+			Name:      "visible_albums",
 			Help:      "Albums visible on index for current request",
 		},
 	)
 	ActiveSessions = prometheus.NewGauge(
 		prometheus.GaugeOpts{
 			Namespace: "gallery",
-			Name:      "gallery_active_sessions",
+			Name:      "active_sessions",
 			Help:      "Approx active sessions",
 		},
 	)
@@ -80,21 +80,21 @@ var (
 	CacheFiles = prometheus.NewGauge(
 		prometheus.GaugeOpts{
 			Namespace: "gallery",
-			Name:      "gallery_cache_files",
+			Name:      "cache_files",
 			Help:      "Number of files in thumbnail cache",
 		},
 	)
 	CacheSizeBytes = prometheus.NewGauge(
 		prometheus.GaugeOpts{
 			Namespace: "gallery",
-			Name:      "gallery_cache_size_bytes",
+			Name:      "cache_size_bytes",
 			Help:      "Total size of thumbnail cache in bytes",
 		},
 	)
 	CacheEvictions = prometheus.NewCounterVec(
 		prometheus.CounterOpts{
 			Namespace: "gallery",
-			Name:      "gallery_cache_evictions_total",
+			Name:      "cache_evictions_total",
 			Help:      "Cache evictions by reason",
 		},
 		[]string{"reason"}, // ttl|lru|error
@@ -102,7 +102,7 @@ var (
 	JanitorRuns = prometheus.NewCounter(
 		prometheus.CounterOpts{
 			Namespace: "gallery",
-			Name:      "gallery_cache_janitor_runs_total",
+			Name:      "cache_janitor_runs_total",
 			Help:      "Cache janitor runs",
 		},
 	)
@@ -111,7 +111,7 @@ var (
 	CacheInfo = prometheus.NewGaugeVec(
 		prometheus.GaugeOpts{
 			Namespace: "gallery",
-			Name:      "gallery_cache_info",
+			Name:      "cache_info",
 			Help:      "Static info about cache directory",
 		},
 		[]string{"dir"},
@@ -131,7 +131,7 @@ func Init() {
 	prometheus.MustRegister(
 		HTTPRequests,
 		//HTTPDuration,
-		ThumbHits, ThumbBuilds, ThumbsBuilding,
+		ThumbsCacheHits, ThumbBuilds, ThumbsBuilding,
 		LDAPBinds,
 		VisibleAlbums, ActiveSessions,
 		CacheFiles, CacheSizeBytes, CacheEvictions, JanitorRuns, CacheInfo,

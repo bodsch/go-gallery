@@ -138,7 +138,7 @@ func (s *Service) Serve(w http.ResponseWriter, r *http.Request, srcAbs string) e
 	thumb := s.c.PathFor(s.root, srcAbs)
 	if fi, ok := s.c.Has(thumb); ok {
 		s.c.TouchIfOld(thumb)
-		metrics.ThumbHits.Inc()
+		metrics.ThumbsCacheHits.Inc() // <- Cache-Hit zählen
 		s.c.Serve(w, r, thumb, fi)
 		return nil
 	}
