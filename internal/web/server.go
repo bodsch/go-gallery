@@ -76,6 +76,7 @@ func NewServer(cfg config.Config, auth Authenticator, repo albumStore, thumbSvc 
 
 	s.mux.Handle("/static/", http.StripPrefix("/static/", http.FileServer(http.Dir("internal/web/static"))))
 	s.mux.HandleFunc("/", s.handleIndex)
+	s.mux.HandleFunc("/album", s.handleAlbumRoot)
 	s.mux.HandleFunc("/album/", s.handleAlbum)
 	s.mux.HandleFunc("/login", s.handleLogin)
 	s.mux.HandleFunc("/logout", s.handleLogout)
@@ -155,50 +156,45 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+func (s *Server) handleAlbumRoot(w http.ResponseWriter, r *http.Request) {
+	http.Redirect(w, r, "/", http.StatusSeeOther)
+}
+
 func (s *Server) handleAlbum(w http.ResponseWriter, r *http.Request) {
-	// Key robust extrahieren: /album/<key>[/*] → <key>
 	rest := strings.TrimPrefix(r.URL.Path, "/album/")
 	rest = strings.Trim(rest, "/")
 	if rest == "" {
-		http.NotFound(w, r)
+		http.Redirect(w, r, "/", http.StatusSeeOther)
 		return
 	}
-	key := rest // nur erstes Segment nutzen, wenn nötig:
-	if i := strings.IndexByte(key, '/'); i >= 0 {
-		key = key[:i]
+	if i := strings.IndexByte(rest, '/'); i >= 0 {
+		rest = rest[:i]
 	}
+	key := rest
 
 	al, ok := s.alb.Get(key)
 	if !ok {
 		if s.log != nil {
-			s.log.Warnf(`album: not found key=%q path=%q`, key, r.URL.Path)
+			s.log.Warnf(`album: not found key=%q`, key)
 		}
 		http.NotFound(w, r)
 		return
 	}
 
 	user, groups := s.sess.CurrentUser(r)
-
-	// Entscheidungslog geordnet ausgeben
 	if s.log != nil && s.log.Enabled(logx.Debug) {
 		s.log.Debugf(`auth: user=%q groups=%v album={key=%q public=%v require_login=%v require_groups=%v allow_users=%v}`,
 			user, groups, al.Key, al.Public, al.RequireLogin, al.RequireGroups, al.AllowUsers)
 	}
-
 	if !canSee(user, groups, al) {
-		// Unterscheide: nicht eingeloggt vs. keine Berechtigung
 		if user == "" {
 			http.Redirect(w, r, "/login?next="+urlQueryEscape(r.URL.RequestURI()), http.StatusSeeOther)
 			return
-		}
-		if s.log != nil {
-			s.log.Warnf(`album: forbidden user=%q key=%q`, user, al.Key)
 		}
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}
 
-	// Pagination
 	defPer := s.cfg.Server.PerPage
 	if defPer <= 0 || defPer > 200 {
 		defPer = 24
@@ -233,17 +229,11 @@ func (s *Server) handleAlbum(w http.ResponseWriter, r *http.Request) {
 		prevURL = fmt.Sprintf("/album/%s?page=%d&per=%d", al.Key, page-1, per)
 	}
 
-	if s.log != nil && s.log.Enabled(logx.Debug) {
-		s.log.Debugf("album: key=%s dir=%q total=%d page=%d per=%d slice=[%d:%d] hasNext=%v",
-			al.Key, root, total, page, per, start, end, hasNext)
-	}
-
 	for _, it := range items {
 		src := filepath.Join(root, it.RelPath)
 		s.thumbs.Schedule(src)
 	}
 
-	// Fragment-Render
 	if r.URL.Query().Get("fragment") == "1" {
 		if hasNext {
 			w.Header().Set("X-Next-URL", nextURL)
