@@ -65,16 +65,18 @@ func NewServer(cfg config.Config, auth Authenticator, repo albumStore, thumbSvc 
 		mux:         http.NewServeMux(),
 	}
 
-	tpl := template.New("root").Funcs(template.FuncMap{
-		"safe": func(s string) template.HTML { return template.HTML(s) },
-	})
-	t, err := tpl.ParseGlob(filepath.Join("internal/web/templates/*.html"))
-	if err != nil {
-		panic(err)
-	}
-	s.tpl = t
+        tpl := template.New("root").Funcs(template.FuncMap{
+        	"safe": func(s string) template.HTML {
+			return template.HTML(s)
+		},
+        })
+        t, err := tpl.ParseFS(templatesFS, "templates/*.html")
+        if err != nil {
+        	panic(err)
+        }
+        s.tpl = t
 
-	s.mux.Handle("/static/", http.StripPrefix("/static/", http.FileServer(http.Dir("internal/web/static"))))
+	s.mux.Handle("/static/", http.StripPrefix("/static/", http.FileServer(http.FS(staticFS))))
 	s.mux.HandleFunc("/", s.handleIndex)
 	s.mux.HandleFunc("/album", s.handleAlbumRoot)
 	s.mux.HandleFunc("/album/", s.handleAlbum)
