@@ -1,3 +1,5 @@
+// Session-Management: HMAC-signiertes Cookie mit MaxAge, Idle-Timeout,
+// optionalem Rolling-Idle und „RenewBefore“-Reissue kurz vor Ablauf.
 package web
 
 import (
@@ -10,27 +12,31 @@ import (
 	"time"
 )
 
+// Session ist der Cookie-Inhalt. Zeitfelder in Unix-Sekunden.
 type Session struct {
-	User   string   `json:"u"`
-	Groups []string `json:"g,omitempty"`
-	Iat    int64    `json:"iat"`
-	Exp    int64    `json:"exp"`
-	Last   int64    `json:"last,omitempty"`
+	User   string   `json:"u"`           // Nutzername
+	Groups []string `json:"g,omitempty"` // Gruppen
+	Iat    int64    `json:"iat"`         // issued-at
+	Exp    int64    `json:"exp"`         // absolute Expiry
+	Last   int64    `json:"last,omitempty"` // letzter Zugriff (für Idle-Timeout)
 }
 
+// SessionOptions steuert Lebensdauern und Erneuerungsverhalten.
 type SessionOptions struct {
-	MaxAge      time.Duration
-	IdleTimeout time.Duration
-	RenewBefore time.Duration
-	RollingIdle bool
+	MaxAge      time.Duration // absolute Lebensdauer
+	IdleTimeout time.Duration // Inaktivitätsfenster
+	RenewBefore time.Duration // Reissue kurz vor Expiry
+	RollingIdle bool          // Idle bei jedem Request verlängern
 }
 
+// SessionManager kapselt Cookie-Erzeugung/Prüfung und Option-Handling.
 type SessionManager struct {
 	keys       [][]byte
 	cookieName string
 	opts       SessionOptions
 }
 
+// NewSessionManager erzeugt einen Manager mit Secret und Cookie-Namen.
 func NewSessionManager(secret, cookieName string) *SessionManager {
 	if cookieName == "" {
 		cookieName = "gal_sess"
@@ -47,13 +53,17 @@ func NewSessionManager(secret, cookieName string) *SessionManager {
 	}
 }
 
+// SetOptions überschreibt die Default-Optionen zur Laufzeit.
 func (m *SessionManager) SetOptions(o SessionOptions) { m.opts = o }
+
+// AddAcceptKey erlaubt Key-Rotation: alter Key wird weiter zum Verifizieren akzeptiert.
 func (m *SessionManager) AddAcceptKey(oldSecret string) {
 	if oldSecret != "" {
 		m.keys = append(m.keys, []byte(oldSecret))
 	}
 }
 
+// Set setzt/erneuert die Session im Cookie.
 func (m *SessionManager) Set(w http.ResponseWriter, r *http.Request, s Session) {
 	now := time.Now().Unix()
 	if s.Iat == 0 {
@@ -66,6 +76,7 @@ func (m *SessionManager) Set(w http.ResponseWriter, r *http.Request, s Session) 
 	m.writeCookie(w, r, s)
 }
 
+// Clear löscht die Session (Cookie mit MaxAge -1).
 func (m *SessionManager) Clear(w http.ResponseWriter, r *http.Request) {
 	http.SetCookie(w, &http.Cookie{
 		Name:     m.cookieName,
@@ -78,6 +89,7 @@ func (m *SessionManager) Clear(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// CurrentUser liefert User und Gruppen der gültigen Session, sonst leer.
 func (m *SessionManager) CurrentUser(r *http.Request) (string, []string) {
 	s, ok := m.readAndValidate(r)
 	if !ok {
@@ -86,6 +98,7 @@ func (m *SessionManager) CurrentUser(r *http.Request) (string, []string) {
 	return s.User, s.Groups
 }
 
+// MaybeRefresh erneuert die Session opportunistisch (Rolling-Idle/RenewBefore).
 func (m *SessionManager) MaybeRefresh(w http.ResponseWriter, r *http.Request) (string, []string) {
 	s, ok := m.readAndValidate(r)
 	if !ok {
@@ -101,6 +114,7 @@ func (m *SessionManager) MaybeRefresh(w http.ResponseWriter, r *http.Request) (s
 	return s.User, s.Groups
 }
 
+// readAndValidate liest und prüft Signatur/Expiry/Idle der Session.
 func (m *SessionManager) readAndValidate(r *http.Request) (Session, bool) {
 	var zero Session
 	c, err := r.Cookie(m.cookieName)
@@ -130,6 +144,7 @@ func (m *SessionManager) readAndValidate(r *http.Request) (Session, bool) {
 	return s, true
 }
 
+// shouldRenew entscheidet, ob Reissue sinnvoll ist (RenewBefore/Rolling-Idle).
 func (m *SessionManager) shouldRenew(s Session) bool {
 	if m.opts.RenewBefore > 0 && s.Exp > 0 {
 		if time.Until(time.Unix(s.Exp, 0)) <= m.opts.RenewBefore {
@@ -144,6 +159,7 @@ func (m *SessionManager) shouldRenew(s Session) bool {
 	return false
 }
 
+// writeCookie serialisiert und signiert die Session und setzt das Cookie.
 func (m *SessionManager) writeCookie(w http.ResponseWriter, r *http.Request, s Session) {
 	raw, _ := json.Marshal(s)
 	sig := sign(m.keys[0], raw)
@@ -160,6 +176,7 @@ func (m *SessionManager) writeCookie(w http.ResponseWriter, r *http.Request, s S
 	})
 }
 
+// verify prüft die Signatur gegen alle akzeptierten Schlüssel (Key-Rotation).
 func (m *SessionManager) verify(raw, sig []byte) bool {
 	for _, k := range m.keys {
 		if hmac.Equal(sig, sign(k, raw)) {
@@ -169,6 +186,7 @@ func (m *SessionManager) verify(raw, sig []byte) bool {
 	return false
 }
 
+// sign berechnet HMAC-SHA256 und nutzt die ersten 32 Bytes als MAC.
 func sign(key, raw []byte) []byte {
 	h := hmac.New(sha256.New, key)
 	h.Write(raw)
@@ -176,6 +194,7 @@ func sign(key, raw []byte) []byte {
 	return sum[:32]
 }
 
+// isHTTPS erkennt TLS/Proxy-Header für Secure-Cookies.
 func isHTTPS(r *http.Request) bool {
 	if r.TLS != nil {
 		return true

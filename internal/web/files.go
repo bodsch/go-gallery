@@ -1,3 +1,4 @@
+// Datei-Utilities: Verzeichnis-Scan, sicherer Join und effiziente Auslieferung.
 package web
 
 import (
@@ -11,6 +12,7 @@ import (
 	"time"
 )
 
+// Item beschreibt eine Bilddatei im Album (relativer Pfad).
 type Item struct {
 	Name    string
 	RelPath string
@@ -22,7 +24,8 @@ var imgExt = map[string]struct{}{
 	".jpg": {}, ".jpeg": {}, ".png": {}, ".gif": {}, ".webp": {}, ".tif": {}, ".tiff": {},
 }
 
-// Nur flaches Verzeichnis scannen. Kein Decoding, kein Hashing.
+// listImages liefert alle Bilddateien unterhalb root als flache Liste.
+// Pfade sind relativ (slash-normalisiert) und nach RelPath sortiert.
 func listImages(root string) []Item {
 	var out []Item
 	_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
@@ -42,7 +45,7 @@ func listImages(root string) []Item {
 		if err != nil {
 			return nil
 		}
-		rel, err := filepath.Rel(root, p) // WICHTIG: immer relativ machen
+		rel, err := filepath.Rel(root, p)
 		if err != nil {
 			return nil
 		}
@@ -54,12 +57,11 @@ func listImages(root string) []Item {
 		})
 		return nil
 	})
-	// optional sortieren
 	sort.Slice(out, func(i, j int) bool { return out[i].RelPath < out[j].RelPath })
 	return out
 }
 
-// Path-Traversal verhindern und nur reguläre Dateien zulassen.
+// safeJoin verhindert Path-Traversal und erlaubt nur reguläre Dateien.
 func safeJoin(root, rel string) (string, bool) {
 	rel = filepath.FromSlash(rel)
 	if strings.Contains(rel, "..") {
@@ -76,7 +78,7 @@ func safeJoin(root, rel string) (string, bool) {
 	return full, true
 }
 
-// Erstes Segment eines Pfads extrahieren (bis zum nächsten '/').
+// firstSegment liefert das erste Pfad-Segment vor dem nächsten '/'.
 func firstSegment(p string) string {
 	if i := strings.IndexByte(p, '/'); i >= 0 {
 		return p[:i]
@@ -84,7 +86,7 @@ func firstSegment(p string) string {
 	return p
 }
 
-// Datei effizient senden. Content-Type optional vorgeben.
+// serveFile liefert eine Datei mit ggf. abgeleitetem Content-Type effizient aus.
 func serveFile(w http.ResponseWriter, r *http.Request, path string, ct string) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -99,7 +101,6 @@ func serveFile(w http.ResponseWriter, r *http.Request, path string, ct string) {
 	if ct != "" {
 		w.Header().Set("Content-Type", ct)
 	}
-
 	fi, err := f.Stat()
 	var mod time.Time
 	if err == nil {

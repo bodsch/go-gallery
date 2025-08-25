@@ -1,6 +1,54 @@
 # simple Gallery in go
 
+## Features
+- Alben (öffentlich, login-pflichtig, gruppen-/userbasiert)
+- Zwei Auth-Backends: LDAP und htpasswd (kombinierbar)
+- Sessions mit Idle-Timeout, Rolling-Session, CSRF-geschützter Login
+- Thumbnails mit Worker-Pool, zentralem Cache, TTL/LRU-Janitor, Prewarm
+- Lazy-Loading (HTML-Fragment + `X-Next-URL`)
+- Prometheus-Metriken, Health-/Ready-Checks
+- Security-Header (CSP, nosniff, frame-ancestors, …)
 
+### Endpunkte
+
+- GET / Index, sichtbare Alben
+- GET /album/<key> Album-Ansicht, Query: page, per, fragment=1
+- GET /files/<album>/<rel> Originaldatei
+- GET /thumbs/<album>/<rel>.jpg Thumbnail (on-demand + Cache)
+- GET|POST /login CSRF-geschützt
+- GET /logout
+- GET /metrics Prometheus
+- GET /healthz Liveness
+- GET /readyz Readiness
+- GET /debug/albums, GET /debug/render/<tpl> Debug
+
+### Metriken
+
+Namen beginnen i.d.R. mit `gallery_`.
+
+*_http_requests_total{method,path,status}
+*_login_attempts_total{result} (ok|invalid|csrf|ratelimit|error)
+*_auth_backend_total{backend,result} (htpasswd|ldap, ok|nomatch|error)
+*_visible_albums (gauge)
+*_active_sessions (gauge)
+*_thumbs_cache_hits_total
+*_thumbs_build_total{result} (ok|error)
+*_thumbs_building (gauge)
+
+Cache: *_cache_info{dir}, *_cache_files, *_cache_size_bytes, *_cache_evictions_total{reason}, *_cache_janitor_runs_total
+
+LDAP: *_ldap_binds_total{result}
+
+### Reverse Proxy (nginx)
+
+```yaml
+location / {
+  proxy_pass http://127.0.0.1:8088;
+  proxy_set_header X-Forwarded-Proto https;
+  proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+  proxy_set_header Host $host;
+}
+```
 
 ## build
 

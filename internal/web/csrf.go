@@ -1,3 +1,4 @@
+// CSRF-Hilfen: Double-Submit-Cookie für das Login-Formular.
 package web
 
 import (
@@ -9,6 +10,7 @@ import (
 
 const csrfCookie = "gal_csrf"
 
+// issueCSRF erzeugt ein neues Token und setzt das CSRF-Cookie.
 func (s *Server) issueCSRF(w http.ResponseWriter, r *http.Request) string {
 	buf := make([]byte, 32)
 	_, _ = rand.Read(buf)
@@ -26,6 +28,7 @@ func (s *Server) issueCSRF(w http.ResponseWriter, r *http.Request) string {
 	return token
 }
 
+// verifyCSRF vergleicht Token aus Form mit dem CSRF-Cookie.
 func (s *Server) verifyCSRF(r *http.Request, formToken string) bool {
 	if formToken == "" {
 		return false

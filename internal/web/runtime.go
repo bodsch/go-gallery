@@ -1,3 +1,4 @@
+// Runtime-Hooks: Zugriff auf Instanz und leichte Live-Updates.
 package web
 
 import (
@@ -5,10 +6,10 @@ import (
 	"example.com/gallery/internal/config"
 )
 
-// Instance liefert die aktuell laufende Server-Instanz.
+// Instance gibt die laufende Serverinstanz zurück (für Reload/Updates).
 func Instance() *Server { return instance }
 
-// ApplyRuntimeConfig: leichte Felder live setzen.
+// ApplyRuntimeConfig übernimmt harmlose Serverfelder (Titel, PerPage) live.
 func ApplyRuntimeConfig(cfg config.Config) {
 	s := instance
 	if s == nil {
@@ -20,12 +21,11 @@ func ApplyRuntimeConfig(cfg config.Config) {
 	}
 }
 
-// ReplaceAlbums: Album-Repo atomar austauschen.
+// ReplaceAlbums ersetzt das Album-Repository atomar.
 func ReplaceAlbums(repo albums.Repo) {
 	s := instance
 	if s == nil {
 		return
 	}
-	// passt in unser albumStore, da albums.Repo die gleichen Methoden hat
 	s.alb = repo
 }

@@ -1,3 +1,4 @@
+// Health-/Ready-Endpoints: einfache JSON-Antworten zur Überwachung.
 package web
 
 import (
@@ -6,6 +7,7 @@ import (
 	"os"
 )
 
+// handleHealthz meldet „alive“, unabhängig von externen Abhängigkeiten.
 func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":     true,
@@ -13,14 +15,13 @@ func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// handleReadyz prüft minimale Readiness (Templates geladen, Root erreichbar).
 func (s *Server) handleReadyz(w http.ResponseWriter, r *http.Request) {
 	errs := make([]string, 0, 2)
 
-	// Templates geladen?
 	if s.tpl == nil {
 		errs = append(errs, "templates not loaded")
 	}
-	// Root erreichbar?
 	if _, err := os.Stat(s.cfg.Server.Root); err != nil {
 		errs = append(errs, "root not accessible: "+err.Error())
 	}
@@ -39,6 +40,7 @@ func (s *Server) handleReadyz(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// writeJSON schreibt JSON mit Statuscode und Content-Type.
 func writeJSON(w http.ResponseWriter, code int, v any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(code)

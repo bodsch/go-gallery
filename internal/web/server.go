@@ -1,3 +1,6 @@
+// Package web stellt den HTTP-Server der Galerie bereit.
+// Enthält Routing, Template-Rendering, Album-/Zugriffskontrolle,
+// Login/Logout inkl. CSRF und Rate-Limit sowie File/Thumb-Auslieferung.
 package web
 
 import (
@@ -17,13 +20,16 @@ import (
 	"example.com/gallery/internal/thumbs"
 )
 
+// albumStore abstrahiert den Zugriff auf konfigurierte Alben.
 type albumStore interface {
 	All() []config.Album
 	Get(key string) (config.Album, bool)
 }
 
+// instance zeigt auf die laufende Server-Instanz (für Runtime-Updates).
 var instance *Server
 
+// Server bündelt Konfiguration, Templates, Auth, Sessions, Thumbs und Router.
 type Server struct {
 	cfg         config.Config
 	alb         albumStore
@@ -37,6 +43,9 @@ type Server struct {
 	lim         *rateLimiter
 }
 
+// NewServer initialisiert den HTTP-Handler mit sämtlichen Routen und Middleware.
+// Sessions werden mit Idle-/Max-Age-/Renew-Optionen konfiguriert, Security-Header
+// werden per Middleware gesetzt. Panics werden in 500-Fehler umgewandelt.
 func NewServer(cfg config.Config, auth Authenticator, repo albumStore, thumbSvc *thumbs.Service) http.Handler {
 	sess := NewSessionManager(cfg.Server.Secret, cfg.Server.CookieName)
 	opts := SessionOptions{
@@ -67,7 +76,7 @@ func NewServer(cfg config.Config, auth Authenticator, repo albumStore, thumbSvc 
 		log:         logx.Module("web"),
 		thumbs:      thumbSvc,
 		mux:         http.NewServeMux(),
-		lim: &rateLimiter{ // <-- WICHTIG: initialisieren
+		lim: &rateLimiter{
 			window:      10 * time.Minute,
 			maxFails:    5,
 			baseBackoff: 500 * time.Millisecond,
@@ -76,6 +85,7 @@ func NewServer(cfg config.Config, auth Authenticator, repo albumStore, thumbSvc 
 	}
 
 	tpl := template.New("root").Funcs(template.FuncMap{
+		// safe erlaubt bewusstes Einfügen von bereits vertrauenswürdigem HTML.
 		"safe": func(s string) template.HTML { return template.HTML(s) },
 	})
 	t, err := tpl.ParseFS(templatesFS, "templates/*.html")
@@ -84,6 +94,7 @@ func NewServer(cfg config.Config, auth Authenticator, repo albumStore, thumbSvc 
 	}
 	s.tpl = t
 
+	// Routen
 	s.mux.Handle("/static/", http.StripPrefix("/static/", http.FileServer(http.FS(StaticFS))))
 	s.mux.HandleFunc("/", s.handleIndex)
 	s.mux.HandleFunc("/album", s.handleAlbumRoot)
@@ -99,7 +110,7 @@ func NewServer(cfg config.Config, auth Authenticator, repo albumStore, thumbSvc 
 
 	instance = s
 
-	// Optional: Panic-Recover, damit Panics als 500 + Error-Log ausgegeben werden
+	// Recover + Session-Refresh-Middleware
 	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		defer func() {
 			if rec := recover(); rec != nil {
@@ -115,6 +126,7 @@ func NewServer(cfg config.Config, auth Authenticator, repo albumStore, thumbSvc 
 			p == "/metrics",
 			p == "/favicon.ico",
 			p == "/login":
+			// keine Session-Erneuerung
 		default:
 			s.sess.MaybeRefresh(w, r)
 		}
@@ -124,11 +136,12 @@ func NewServer(cfg config.Config, auth Authenticator, repo albumStore, thumbSvc 
 	return WithSecurityHeaders(h, SecurityOpts{})
 }
 
+// handleIndex rendert die Startseite mit allen sichtbaren Alben.
 func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 	user, groups := s.sess.CurrentUser(r)
 	all := s.alb.All()
 
-	// nur Alben anzeigen, die dieser Nutzer sehen darf
+	// Filter nach Zugriffsrecht
 	vis := make([]config.Album, 0, len(all))
 	for _, al := range all {
 		if canSee(user, groups, al) {
@@ -141,7 +154,7 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 		Name         string
 		Public       bool
 		RequireLogin bool
-		Locked       bool // optional für Styling, nicht für Link-Logik
+		Locked       bool // rein für CSS/Optik
 	}
 
 	views := make([]albumView, 0, len(vis))
@@ -151,7 +164,7 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 			Name:         al.Name,
 			Public:       al.Public,
 			RequireLogin: al.RequireLogin,
-			Locked:       !al.Public, // nur Optik (🔒), Link geht immer direkt aufs Album
+			Locked:       !al.Public,
 		})
 	}
 
@@ -179,10 +192,13 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// handleAlbumRoot leitet /album auf / um.
 func (s *Server) handleAlbumRoot(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/", http.StatusSeeOther)
 }
 
+// handleAlbum rendert ein Album mit Pagination und optionalem Fragment-Rendering
+// für Lazy-Loading. Zugriff wird pro Album geprüft.
 func (s *Server) handleAlbum(w http.ResponseWriter, r *http.Request) {
 	rest := strings.TrimPrefix(r.URL.Path, "/album/")
 	rest = strings.Trim(rest, "/")
@@ -252,11 +268,13 @@ func (s *Server) handleAlbum(w http.ResponseWriter, r *http.Request) {
 		prevURL = fmt.Sprintf("/album/%s?page=%d&per=%d", al.Key, page-1, per)
 	}
 
+	// Thumbs asynchron vorwärmen
 	for _, it := range items {
 		src := filepath.Join(root, it.RelPath)
 		s.thumbs.Schedule(src)
 	}
 
+	// Fragment-Rendering für Lazy-Loading
 	if r.URL.Query().Get("fragment") == "1" {
 		if hasNext {
 			w.Header().Set("X-Next-URL", nextURL)
@@ -273,6 +291,7 @@ func (s *Server) handleAlbum(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Volle Seite
 	if err := s.tpl.ExecuteTemplate(w, "album.html", map[string]any{
 		"Title":       al.Name,
 		"SiteTitle":   s.cfg.Server.Title,
@@ -295,6 +314,8 @@ func (s *Server) handleAlbum(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// handleLogin rendert Login (GET) oder verarbeitet Anmeldeversuche (POST)
+// inkl. CSRF-Validierung und Rate-Limit/Backoff.
 func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
@@ -314,9 +335,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		}
 		// CSRF prüfen
 		if !s.verifyCSRF(r, r.Form.Get("csrf")) {
-
 			metrics.RecordLogin("csrf")
-
 			s.render(w, r, "login.html", map[string]any{
 				"Title":     "Anmelden",
 				"SiteTitle": s.cfg.Server.Title,
@@ -331,9 +350,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		password := r.Form.Get("password")
 		next := r.Form.Get("next")
 		if username == "" || password == "" {
-
 			metrics.RecordLogin("invalid")
-
 			s.render(w, r, "login.html", map[string]any{
 				"Title":     "Anmelden",
 				"SiteTitle": s.cfg.Server.Title,
@@ -344,6 +361,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
+		// Rate-Limit / Backoff nach Fehlschlägen
 		ip := clientIP(r)
 		if wait := s.lim.Check(ip, username); wait > 0 {
 			metrics.RecordLogin("ratelimit")
@@ -362,7 +380,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			metrics.RecordLogin("error")
 			s.log.Warnf(`login: auth error for user=%q: %v`, username, err)
-			s.lim.Fail(ip, username) // zählt als Fehlschlag
+			s.lim.Fail(ip, username)
 			s.render(w, r, "login.html", map[string]any{
 				"Title":     "Anmelden",
 				"SiteTitle": s.cfg.Server.Title,
@@ -372,10 +390,8 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 			})
 			return
 		}
-
 		if u == "" {
 			metrics.RecordLogin("invalid")
-
 			s.render(w, r, "login.html", map[string]any{
 				"Title":     "Anmelden",
 				"SiteTitle": s.cfg.Server.Title,
@@ -399,11 +415,13 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 }
 
+// handleLogout beendet die Session und leitet zur Startseite.
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 	s.sess.Clear(w, r)
 	http.Redirect(w, r, "/", http.StatusSeeOther)
 }
 
+// handleThumbs liefert Thumbnails aus dem zentralen Cache, erzeugt bei Bedarf.
 func (s *Server) handleThumbs(w http.ResponseWriter, r *http.Request) {
 	rel := strings.TrimPrefix(r.URL.Path, "/thumbs/")
 	full, ok := safeJoin(s.cfg.Server.Root, rel)
@@ -414,6 +432,7 @@ func (s *Server) handleThumbs(w http.ResponseWriter, r *http.Request) {
 	_ = s.thumbs.Serve(w, r, full)
 }
 
+// handleFiles liefert Originaldateien mit korrekt gesetztem MIME-Type.
 func (s *Server) handleFiles(w http.ResponseWriter, r *http.Request) {
 	rel := strings.TrimPrefix(r.URL.Path, "/files/")
 	full, ok := safeJoin(s.cfg.Server.Root, rel)
@@ -424,6 +443,7 @@ func (s *Server) handleFiles(w http.ResponseWriter, r *http.Request) {
 	serveFile(w, r, full, "")
 }
 
+// debugAlbums gibt die aufgelösten Alben samt Pfaden aus (Debug-Hilfe).
 func (s *Server) debugAlbums(w http.ResponseWriter, r *http.Request) {
 	for _, al := range s.alb.All() {
 		fmt.Fprintf(w, "key=%s name=%q dir=%q abs=%q href=/album/%s public=%v\n",
@@ -431,6 +451,7 @@ func (s *Server) debugAlbums(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// debugRender rendert ein Template namentlich (z.B. /debug/render/index.html).
 func (s *Server) debugRender(w http.ResponseWriter, r *http.Request) {
 	name := strings.TrimPrefix(r.URL.Path, "/debug/render/")
 	data := map[string]any{
@@ -445,8 +466,7 @@ func (s *Server) debugRender(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// ---------------- helpers ----------------
-
+// rwc kapselt den ResponseWriter inkl. Statuscode.
 type rwc struct {
 	http.ResponseWriter
 	status int
@@ -454,6 +474,7 @@ type rwc struct {
 
 func (w *rwc) WriteHeader(s int) { w.status = s; w.ResponseWriter.WriteHeader(s) }
 
+// atoiDefault parst eine Ganzzahl, liefert bei Fehler den Defaultwert.
 func atoiDefault(s string, d int) int {
 	n, err := strconv.Atoi(s)
 	if err != nil {
@@ -462,11 +483,13 @@ func atoiDefault(s string, d int) int {
 	return n
 }
 
+// urlQueryEscape ersetzt minimal Leerzeichen für „next“-Parameter.
 func urlQueryEscape(s string) string {
 	repl := strings.NewReplacer(" ", "%20")
 	return repl.Replace(s)
 }
 
+// render führt ein benanntes Template mit Standardfeldern aus.
 func (s *Server) render(w http.ResponseWriter, r *http.Request, name string, data map[string]any) {
 	if _, ok := data["Title"]; !ok {
 		data["Title"] = s.cfg.Server.Title
@@ -482,7 +505,7 @@ func (s *Server) render(w http.ResponseWriter, r *http.Request, name string, dat
 	}
 }
 
-// Zugriff prüfen: Public → ok. Sonst Login nötig. Dann AllowUsers, Gruppen oder „nur Login“.
+// canSee prüft die Album-Sichtbarkeit abhängig von Nutzer/Gruppe/Whitelist.
 func canSee(user string, groups []string, al config.Album) bool {
 	if al.Public {
 		return true
@@ -502,6 +525,7 @@ func canSee(user string, groups []string, al config.Album) bool {
 	return false
 }
 
+// contains testet Mitgliedschaft in einer Slice.
 func contains(xs []string, s string) bool {
 	for _, v := range xs {
 		if v == s {
@@ -510,6 +534,8 @@ func contains(xs []string, s string) bool {
 	}
 	return false
 }
+
+// intersects prüft Schnittmenge zweier String-Slices.
 func intersects(a, b []string) bool {
 	if len(a) == 0 || len(b) == 0 {
 		return false
@@ -528,6 +554,7 @@ func intersects(a, b []string) bool {
 
 // ---- Rate Limiter ----
 
+// rateLimiter zählt Fehlschläge pro (IP|user) und erzwingt exponentielles Backoff.
 type rateLimiter struct {
 	window      time.Duration
 	maxFails    int
@@ -550,6 +577,7 @@ func (l *rateLimiter) key(ip, user string) string {
 	return ip + "|" + strings.ToLower(user)
 }
 
+// Check liefert Wartezeit, falls die Fail-Schwelle überschritten wurde.
 func (l *rateLimiter) Check(ip, user string) time.Duration {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -569,7 +597,6 @@ func (l *rateLimiter) Check(ip, user string) time.Duration {
 	if st.fails <= l.maxFails {
 		return 0
 	}
-	// exponentieller Backoff nach Überschreiten
 	over := st.fails - l.maxFails
 	wait := l.baseBackoff << uint(over-1)
 	if wait > l.maxBackoff {
@@ -578,6 +605,7 @@ func (l *rateLimiter) Check(ip, user string) time.Duration {
 	return wait
 }
 
+// Fail erhöht den Zähler und gibt ggf. aktuelle Backoff-Dauer zurück.
 func (l *rateLimiter) Fail(ip, user string) time.Duration {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -602,6 +630,7 @@ func (l *rateLimiter) Fail(ip, user string) time.Duration {
 	return wait
 }
 
+// Reset entfernt den Fail-Status für (ip|user), z.B. nach erfolgreichem Login.
 func (l *rateLimiter) Reset(ip, user string) {
 	l.mu.Lock()
 	if l.tab != nil {
@@ -610,10 +639,8 @@ func (l *rateLimiter) Reset(ip, user string) {
 	l.mu.Unlock()
 }
 
-// ---- Client IP ----
-
+// clientIP extrahiert die Client-IP (X-Forwarded-For, sonst RemoteAddr).
 func clientIP(r *http.Request) string {
-	// X-Forwarded-For: erster Eintrag
 	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
 		if i := strings.IndexByte(xff, ','); i >= 0 {
 			return strings.TrimSpace(xff[:i])

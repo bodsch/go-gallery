@@ -1,29 +1,27 @@
+// Security-Header-Middleware: setzt CSP, nosniff, frame-ancestors, u.a.
+// HSTS wird bewusst nicht gesetzt (TLS-Termination liegt vor dem Proxy).
 package web
 
 import (
 	"net/http"
 )
 
+// SecurityOpts erlaubt Überschreiben einzelner Header oder kompletter CSP.
 type SecurityOpts struct {
-	// Vollständige CSP. Wenn leer, wird eine sichere Default-CSP gesetzt.
-	CSP string
-
-	// Optional overrides. Leerlassen für Defaults.
+	CSP               string // komplette Content-Security-Policy
 	ReferrerPolicy    string // default: strict-origin-when-cross-origin
 	XFrameOptions     string // default: DENY
 	PermissionsPolicy string // default: geolocation=(), microphone=(), camera=(), browsing-topics=()
-	COOP              string // Cross-Origin-Opener-Policy, default: same-origin
-	CORP              string // Cross-Origin-Resource-Policy, default: same-origin
+	COOP              string // default: same-origin
+	CORP              string // default: same-origin
 	NoSniff           *bool  // default: true
 }
 
-// WithSecurityHeaders setzt gängige Sicherheits-Header.
-// Keine HSTS hier, da Service hinter Proxy ohne TLS läuft.
+// WithSecurityHeaders liefert einen Handler, der Security-Header setzt.
 func WithSecurityHeaders(next http.Handler, opts SecurityOpts) http.Handler {
 	// Defaults
 	csp := opts.CSP
 	if csp == "" {
-		// Script/Style inline erlaubt, da Templates Inline-JS/-CSS nutzen.
 		csp = "" +
 			"default-src 'self'; " +
 			"base-uri 'self'; " +
@@ -62,8 +60,6 @@ func WithSecurityHeaders(next http.Handler, opts SecurityOpts) http.Handler {
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
-
-		// Setze nur, wenn nicht bereits gesetzt.
 		if h.Get("Content-Security-Policy") == "" {
 			h.Set("Content-Security-Policy", csp)
 		}
@@ -85,7 +81,6 @@ func WithSecurityHeaders(next http.Handler, opts SecurityOpts) http.Handler {
 		if h.Get("Cross-Origin-Resource-Policy") == "" {
 			h.Set("Cross-Origin-Resource-Policy", corp)
 		}
-
 		next.ServeHTTP(w, r)
 	})
 }

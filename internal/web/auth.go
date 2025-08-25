@@ -1,3 +1,5 @@
+// Auth-Integrationsschicht für den Web-Server.
+// Bietet ein generisches Interface und einen Named-Wrapper mit Metriken/Logs.
 package web
 
 import (
@@ -7,28 +9,32 @@ import (
 	"example.com/gallery/internal/metrics"
 )
 
-// Einheitliche Signatur: bei „kein Treffer“ -> ("", nil, nil).
+// Authenticator liefert bei erfolgreichem Match (user!= "") Gruppen und nil-Error.
+// Bei „kein Treffer“ wird ("", nil, nil) erwartet, Fehler signalisieren echte Ausfälle.
 type Authenticator interface {
 	Authenticate(username, password string) (string, []string, error)
 }
 
+// NoAuth implementiert einen Authenticator ohne Treffer.
 type NoAuth struct{}
 
 func (NoAuth) Authenticate(username, password string) (string, []string, error) {
 	return "", nil, nil
 }
 
-// Named-Wrapper: loggt Treffer/No-Match/Fehler + schreibt Metriken
+// namedAuth dekoriert ein Backend mit Logging und Prometheus-Zählung.
 type namedAuth struct {
 	name string
 	a    Authenticator
 	l    *logx.Logger
 }
 
+// Named verpackt ein Auth-Backend mit Backend-Namen für Logs/Metriken.
 func Named(name string, a Authenticator) Authenticator {
 	return &namedAuth{name: name, a: a, l: logx.Module("auth")}
 }
 
+// Authenticate ruft das echte Backend auf und protokolliert Ergebnis + Dauer.
 func (n *namedAuth) Authenticate(username, password string) (string, []string, error) {
 	start := time.Now()
 	u, g, err := n.a.Authenticate(username, password)
