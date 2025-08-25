@@ -3,10 +3,13 @@ package web
 import (
 	"fmt"
 	"html/template"
+	"net"
 	"net/http"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 
 	"example.com/gallery/internal/config"
 	"example.com/gallery/internal/logx"
@@ -31,6 +34,7 @@ type Server struct {
 	log         *logx.Logger
 	thumbs      *thumbs.Service
 	mux         *http.ServeMux
+	lim         *rateLimiter
 }
 
 func NewServer(cfg config.Config, auth Authenticator, repo albumStore, thumbSvc *thumbs.Service) http.Handler {
@@ -43,13 +47,13 @@ func NewServer(cfg config.Config, auth Authenticator, repo albumStore, thumbSvc 
 	}
 	if opts.MaxAge > 0 || opts.IdleTimeout > 0 || opts.RenewBefore > 0 || !opts.RollingIdle {
 		if opts.MaxAge == 0 {
-			opts.MaxAge = 24 * 60 * 60 * 1e9
+			opts.MaxAge = 24 * time.Hour
 		}
 		if opts.IdleTimeout == 0 {
-			opts.IdleTimeout = 30 * 60 * 1e9
+			opts.IdleTimeout = 30 * time.Minute
 		}
 		if opts.RenewBefore == 0 {
-			opts.RenewBefore = 5 * 60 * 1e9
+			opts.RenewBefore = 5 * time.Minute
 		}
 		sess.SetOptions(opts)
 	}
@@ -63,12 +67,16 @@ func NewServer(cfg config.Config, auth Authenticator, repo albumStore, thumbSvc 
 		log:         logx.Module("web"),
 		thumbs:      thumbSvc,
 		mux:         http.NewServeMux(),
+		lim: &rateLimiter{ // <-- WICHTIG: initialisieren
+			window:      10 * time.Minute,
+			maxFails:    5,
+			baseBackoff: 500 * time.Millisecond,
+			maxBackoff:  10 * time.Second,
+		},
 	}
 
 	tpl := template.New("root").Funcs(template.FuncMap{
-		"safe": func(s string) template.HTML {
-			return template.HTML(s)
-		},
+		"safe": func(s string) template.HTML { return template.HTML(s) },
 	})
 	t, err := tpl.ParseFS(templatesFS, "templates/*.html")
 	if err != nil {
@@ -91,7 +99,16 @@ func NewServer(cfg config.Config, auth Authenticator, repo albumStore, thumbSvc 
 
 	instance = s
 
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	// Optional: Panic-Recover, damit Panics als 500 + Error-Log ausgegeben werden
+	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer func() {
+			if rec := recover(); rec != nil {
+				if s.log != nil {
+					s.log.Errorf("panic: %v", rec)
+				}
+				http.Error(w, "internal server error", http.StatusInternalServerError)
+			}
+		}()
 		p := r.URL.Path
 		switch {
 		case strings.HasPrefix(p, "/static/"),
@@ -103,6 +120,8 @@ func NewServer(cfg config.Config, auth Authenticator, repo albumStore, thumbSvc 
 		}
 		s.mux.ServeHTTP(w, r)
 	})
+
+	return WithSecurityHeaders(h, SecurityOpts{})
 }
 
 func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
@@ -295,6 +314,9 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		}
 		// CSRF prüfen
 		if !s.verifyCSRF(r, r.Form.Get("csrf")) {
+
+			metrics.RecordLogin("csrf")
+
 			s.render(w, r, "login.html", map[string]any{
 				"Title":     "Anmelden",
 				"SiteTitle": s.cfg.Server.Title,
@@ -309,6 +331,9 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		password := r.Form.Get("password")
 		next := r.Form.Get("next")
 		if username == "" || password == "" {
+
+			metrics.RecordLogin("invalid")
+
 			s.render(w, r, "login.html", map[string]any{
 				"Title":     "Anmelden",
 				"SiteTitle": s.cfg.Server.Title,
@@ -319,8 +344,25 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
+		ip := clientIP(r)
+		if wait := s.lim.Check(ip, username); wait > 0 {
+			metrics.RecordLogin("ratelimit")
+			w.Header().Set("Retry-After", strconv.Itoa(int(wait.Seconds())))
+			s.render(w, r, "login.html", map[string]any{
+				"Title":     "Anmelden",
+				"SiteTitle": s.cfg.Server.Title,
+				"Next":      next,
+				"Error":     fmt.Sprintf("Zu viele Versuche. Bitte in %d Sekunden erneut versuchen.", int(wait.Seconds())),
+				"CSRF":      s.issueCSRF(w, r),
+			})
+			return
+		}
+
 		u, groups, err := s.auth.Authenticate(username, password)
-		if err != nil || u == "" {
+		if err != nil {
+			metrics.RecordLogin("error")
+			s.log.Warnf(`login: auth error for user=%q: %v`, username, err)
+			s.lim.Fail(ip, username) // zählt als Fehlschlag
 			s.render(w, r, "login.html", map[string]any{
 				"Title":     "Anmelden",
 				"SiteTitle": s.cfg.Server.Title,
@@ -330,6 +372,22 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 			})
 			return
 		}
+
+		if u == "" {
+			metrics.RecordLogin("invalid")
+
+			s.render(w, r, "login.html", map[string]any{
+				"Title":     "Anmelden",
+				"SiteTitle": s.cfg.Server.Title,
+				"Next":      next,
+				"Error":     "Anmeldung fehlgeschlagen.",
+				"CSRF":      s.issueCSRF(w, r),
+			})
+			return
+		}
+
+		metrics.RecordLogin("ok")
+		s.lim.Reset(ip, username)
 
 		s.sess.Set(w, r, Session{User: u, Groups: groups})
 		if next == "" {
@@ -466,4 +524,105 @@ func intersects(a, b []string) bool {
 		}
 	}
 	return false
+}
+
+// ---- Rate Limiter ----
+
+type rateLimiter struct {
+	window      time.Duration
+	maxFails    int
+	baseBackoff time.Duration
+	maxBackoff  time.Duration
+
+	mu  sync.Mutex
+	tab map[string]*rlState
+}
+
+type rlState struct {
+	first time.Time
+	fails int
+}
+
+func (l *rateLimiter) key(ip, user string) string {
+	if user == "" {
+		user = "-"
+	}
+	return ip + "|" + strings.ToLower(user)
+}
+
+func (l *rateLimiter) Check(ip, user string) time.Duration {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.tab == nil {
+		l.tab = make(map[string]*rlState)
+	}
+	k := l.key(ip, user)
+	st, ok := l.tab[k]
+	if !ok {
+		return 0
+	}
+	// Fenster abgelaufen → reset
+	if st.first.IsZero() || time.Since(st.first) > l.window {
+		delete(l.tab, k)
+		return 0
+	}
+	if st.fails <= l.maxFails {
+		return 0
+	}
+	// exponentieller Backoff nach Überschreiten
+	over := st.fails - l.maxFails
+	wait := l.baseBackoff << uint(over-1)
+	if wait > l.maxBackoff {
+		wait = l.maxBackoff
+	}
+	return wait
+}
+
+func (l *rateLimiter) Fail(ip, user string) time.Duration {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.tab == nil {
+		l.tab = make(map[string]*rlState)
+	}
+	k := l.key(ip, user)
+	st, ok := l.tab[k]
+	if !ok {
+		st = &rlState{first: time.Now()}
+		l.tab[k] = st
+	}
+	st.fails++
+	if st.fails <= l.maxFails {
+		return 0
+	}
+	over := st.fails - l.maxFails
+	wait := l.baseBackoff << uint(over-1)
+	if wait > l.maxBackoff {
+		wait = l.maxBackoff
+	}
+	return wait
+}
+
+func (l *rateLimiter) Reset(ip, user string) {
+	l.mu.Lock()
+	if l.tab != nil {
+		delete(l.tab, l.key(ip, user))
+	}
+	l.mu.Unlock()
+}
+
+// ---- Client IP ----
+
+func clientIP(r *http.Request) string {
+	// X-Forwarded-For: erster Eintrag
+	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
+		if i := strings.IndexByte(xff, ','); i >= 0 {
+			return strings.TrimSpace(xff[:i])
+		}
+		return strings.TrimSpace(xff)
+	}
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return r.RemoteAddr
+	}
+	return host
 }
