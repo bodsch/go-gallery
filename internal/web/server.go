@@ -510,16 +510,20 @@ func canSee(user string, groups []string, al config.Album) bool {
 	if al.Public {
 		return true
 	}
+	// nicht öffentlich → nur mit Login
 	if user == "" {
 		return false
 	}
-	if len(al.AllowUsers) > 0 && contains(al.AllowUsers, user) {
-		return true
+	// Whitelist hat Vorrang: ist sie gesetzt, nur explizit erlaubte Nutzer
+	if len(al.AllowUsers) > 0 {
+		return contains(al.AllowUsers, user)
 	}
-	if len(al.RequireGroups) > 0 && intersects(groups, al.RequireGroups) {
-		return true
+	// Gruppenanforderung: ist sie gesetzt, muss Schnittmenge bestehen
+	if len(al.RequireGroups) > 0 {
+		return intersects(groups, al.RequireGroups)
 	}
-	if al.RequireLogin && len(al.RequireGroups) == 0 {
+	// sonst nur Login notwendig
+	if al.RequireLogin {
 		return true
 	}
 	return false

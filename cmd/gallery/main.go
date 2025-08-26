@@ -30,6 +30,7 @@ var (
 )
 
 var (
+	flConfig     = flag.String("config", "config.yaml", "Pfad zur YAML-Konfiguration")
 	flVersion    = flag.Bool("version", false, "Programmversion ausgeben und beenden")
 	flHelp       = flag.Bool("help", false, "Kurzhilfe anzeigen und beenden")
 	flConfigDump = flag.Bool("config-dump", false, "Beispiel-Konfig auf stdout ausgeben und beenden")
@@ -54,6 +55,7 @@ Flags:
 }
 
 func main() {
+	flag.Usage = usage
 	flag.Parse()
 
 	// --help
@@ -81,10 +83,10 @@ func main() {
 		os.Exit(0)
 	}
 
-	cfgPath := flag.String("config", "config.yaml", "path to config file")
-	flag.Parse()
+	// cfgPath := flag.String("config", "config.yaml", "path to config file")
+	// flag.Parse()
 
-	cfg, err := config.Load(*cfgPath)
+	cfg, err := config.Load(*flConfig)
 	if err != nil {
 		log.Fatalf("config: %v", err)
 	}
@@ -163,7 +165,7 @@ func main() {
 		ch := make(chan os.Signal, 1)
 		signal.Notify(ch, syscall.SIGHUP)
 		for range ch {
-			newCfg, err := config.Load(*cfgPath)
+			newCfg, err := config.Load(*flConfig)
 			if err != nil {
 				logMain.Errorf("reload: read: %v", err)
 				continue
