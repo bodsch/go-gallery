@@ -272,3 +272,32 @@ func TestIndex_AfterLogin_UsesDirectAlbumLinks(t *testing.T) {
 		t.Fatalf("unexpected login redirect link in index after login")
 	}
 }
+
+func TestAllowUsers_GatesAccess(t *testing.T) {
+	root, cache, cleanup := tmpGallery(t)
+	defer cleanup()
+
+	alb := []config.Album{{
+		Key: "priv", Name: "priv", Dir: "private",
+		Public: false, RequireLogin: true, AllowUsers: []string{"alice"},
+	}}
+	h := newHandler(t, root, cache, alb, nil)
+
+	// bob ist eingeloggt, steht aber nicht in allow_users -> 403
+	req := httptest.NewRequest("GET", "/album/priv", nil)
+	setTestSession(Instance().sess, req, "bob", nil)
+	rr := httptest.NewRecorder()
+	h.ServeHTTP(rr, req)
+	if rr.Code != http.StatusForbidden {
+		t.Fatalf("want 403 for bob, got %d", rr.Code)
+	}
+
+	// alice ist erlaubt -> 200
+	req2 := httptest.NewRequest("GET", "/album/priv", nil)
+	setTestSession(Instance().sess, req2, "alice", nil)
+	rr2 := httptest.NewRecorder()
+	h.ServeHTTP(rr2, req2)
+	if rr2.Code != http.StatusOK {
+		t.Fatalf("want 200 for alice, got %d", rr2.Code)
+	}
+}
