@@ -1,3 +1,14 @@
+// Package thumbs erzeugt, cached und liefert Thumbnail-Bilder.
+//
+// Kernfunktionen:
+//   - On-Demand-Erzeugung bei /thumbs/...-Anfragen (Serve)
+//   - Asynchrones Vorbereiten via Worker-Pool (Schedule + interne Queue)
+//   - Zentraler Dateicache über cache.Manager inkl. TTL/LRU-Janitor
+//   - Prometheus-Metriken (Builds, Hits, aktive Builds)
+//
+// Thread-Sicherheit:
+//   - singleflight-ähnliche Steuerung pro Quelle (builds-Map + WaitGroup)
+//   - aktive Build-Jobs zusätzlich in activeSet für Metrik "building"
 package thumbs
 
 import (
@@ -22,30 +33,51 @@ import (
 	"example.com/gallery/internal/metrics"
 )
 
+// Service kapselt Thumbnail-Erzeugung und -Auslieferung.
+//
+// Lebenszyklus:
+//   - New(...) erstellt Service, initialisiert Cache + Worker
+//   - EnableJanitor(...) optionaler TTL/LRU-Cleanup
+//   - Schedule(...) reiht Quellen zur asynchronen Erzeugung ein
+//   - Serve(...) liefert vorhandene Thumbs sofort oder erzeugt on-demand
 type Service struct {
+	// root: erlaubter Wurzelpfad (Sicherheitsgrenze).
 	root string
+	// maxW/maxH: maximale Thumbnail-Abmessungen.
 	maxW int
 	maxH int
+	// jpgQ: JPEG-Qualität (1..100).
 	jpgQ int
 
+	// builds: Singleflight-Map pro srcAbs, damit parallele Anfragen nur
+	// einen physikalischen Build auslösen.
 	mu     sync.Mutex
 	builds map[string]*build
 
+	// Worker-Pool und Queue für asynchrones Vorwärmen.
 	once      sync.Once
 	workers   int
 	queue     chan string
 	activeMu  sync.Mutex
 	activeSet map[string]struct{}
 
+	// Zentraler Dateicache und Logger.
 	c *cache.Manager
 	l *logx.Logger
 }
 
+// build ist der Singleflight-Container für einen Quellpfad.
 type build struct {
 	wg  sync.WaitGroup
 	err error
 }
 
+// New erstellt einen Service.
+//
+// Parameter:
+//   - root:   Bilder-Root (muss Präfix aller Quellen sein)
+//   - cacheDir: zentrales Cache-Verzeichnis
+//   - maxW/H: maximale Thumbnail-Abmessungen
 func New(root string, cacheDir string, maxW, maxH int) *Service {
 	cm := cache.New(cacheDir)
 	s := &Service{
@@ -63,17 +95,23 @@ func New(root string, cacheDir string, maxW, maxH int) *Service {
 	return s
 }
 
+// SetWorkers setzt die Zielgröße des Worker-Pools für asynchrone Builds.
 func (s *Service) SetWorkers(n int) {
 	if n < 1 {
 		n = 1
 	}
 	s.workers = n
 }
+
+// EnableJanitor aktiviert TTL-/LRU-Reinigung im Cache-Manager.
 func (s *Service) EnableJanitor(ttl time.Duration, maxBytes int64, every time.Duration) {
 	s.c.EnableJanitor(ttl, maxBytes, every)
 }
+
+// Cache gibt den zugrunde liegenden Cache-Manager zurück.
 func (s *Service) Cache() *cache.Manager { return s.c }
 
+// startWorkers initialisiert einmalig Queue und Worker-Goroutinen.
 func (s *Service) startWorkers() {
 	s.once.Do(func() {
 		s.queue = make(chan string, 1024)
@@ -82,6 +120,9 @@ func (s *Service) startWorkers() {
 		}
 	})
 }
+
+// worker entnimmt Quellen aus der Queue, triggert den Build und
+// aktualisiert Metriken zum aktiven Bauen.
 func (s *Service) worker(id int) {
 	for src := range s.queue {
 		if s.l.Enabled(logx.Debug) {
@@ -96,6 +137,9 @@ func (s *Service) worker(id int) {
 	}
 }
 
+// Schedule reiht eine Quelle zur asynchronen Thumbnail-Erzeugung ein.
+// Quellen außerhalb von root werden verworfen. Bereits vorhandene
+// Thumbs werden nicht erneut gequeued.
 func (s *Service) Schedule(srcAbs string) {
 	srcAbs = filepath.Clean(srcAbs)
 	if !strings.HasPrefix(srcAbs, s.root+string(os.PathSeparator)) && srcAbs != s.root {
@@ -122,6 +166,7 @@ func (s *Service) Schedule(srcAbs string) {
 	select {
 	case s.queue <- srcAbs:
 	default:
+		// Fallback: Queue voll → sofortiger Build im Hintergrund.
 		if s.l.Enabled(logx.Debug) {
 			s.l.Debugf(`queue full, immediate build src=%q`, srcAbs)
 		}
@@ -129,6 +174,8 @@ func (s *Service) Schedule(srcAbs string) {
 	}
 }
 
+// Serve liefert ein Thumbnail. Falls nicht vorhanden, wird on-demand gebaut.
+// Bei Cache-Treffer wird ein Hit gezählt und Last-Access aktualisiert.
 func (s *Service) Serve(w http.ResponseWriter, r *http.Request, srcAbs string) error {
 	srcAbs = filepath.Clean(srcAbs)
 	if !strings.HasPrefix(srcAbs, s.root+string(os.PathSeparator)) && srcAbs != s.root {
@@ -138,7 +185,7 @@ func (s *Service) Serve(w http.ResponseWriter, r *http.Request, srcAbs string) e
 	thumb := s.c.PathFor(s.root, srcAbs)
 	if fi, ok := s.c.Has(thumb); ok {
 		s.c.TouchIfOld(thumb)
-		metrics.ThumbsCacheHits.Inc() // <- Cache-Hit zählen
+		metrics.ThumbsCacheHits.Inc() // Cache-Hit zählen
 		s.c.Serve(w, r, thumb, fi)
 		return nil
 	}
@@ -163,6 +210,8 @@ func (s *Service) Serve(w http.ResponseWriter, r *http.Request, srcAbs string) e
 	return nil
 }
 
+// ensureBuild liefert das Build-Objekt für srcAbs. Falls kein Build aktiv ist,
+// wird ein neuer Build-Job gestartet (singleflight-Verhalten).
 func (s *Service) ensureBuild(workerID int, srcAbs string) *build {
 	s.mu.Lock()
 	if b, ok := s.builds[srcAbs]; ok {
@@ -198,6 +247,8 @@ func (s *Service) ensureBuild(workerID int, srcAbs string) *build {
 	return b
 }
 
+// doBuild führt die eigentliche Bildverkleinerung aus und committed die
+// temporäre Datei in den Cache. Skalierung via CatmullRom.
 func (s *Service) doBuild(srcAbs string) error {
 	in, err := os.Open(srcAbs)
 	if err != nil {
@@ -230,6 +281,7 @@ func (s *Service) doBuild(srcAbs string) error {
 	return s.c.CommitTemp(tmp, outPath)
 }
 
+// fit berechnet Zielbreite/-höhe mit Erhalt des Seitenverhältnisses.
 func fit(w, h, mw, mh int) (int, int) {
 	rw := float64(mw) / float64(w)
 	rh := float64(mh) / float64(h)
@@ -245,10 +297,13 @@ func fit(w, h, mw, mh int) (int, int) {
 
 // ---------------------- PREWARM ----------------------
 
+// imgExt enthält erlaubte Eingabe-Formate für Prewarm.
 var imgExt = map[string]struct{}{
 	".jpg": {}, ".jpeg": {}, ".png": {}, ".gif": {}, ".webp": {}, ".tif": {}, ".tiff": {},
 }
 
+// PrewarmDirs reiht initial eine begrenzte Anzahl Bilder je Album-Verzeichnis
+// zur Thumbnail-Erzeugung ein. Optional rekursiv. Läuft asynchron.
 func (s *Service) PrewarmDirs(dirs []string, perAlbum, total int, recursive bool, delay time.Duration) {
 	if perAlbum <= 0 {
 		perAlbum = 24
@@ -278,6 +333,8 @@ func (s *Service) PrewarmDirs(dirs []string, perAlbum, total int, recursive bool
 	}()
 }
 
+// prewarmOne reiht bis zu "per" Dateien aus einem Verzeichnis ein.
+// Nicht rekursiv: einfache Dir-Liste. Rekursiv: WalkDir mit Limit pro Verzeichnis.
 func (s *Service) prewarmOne(dir string, per int, recursive bool) int {
 	count := 0
 	if !recursive {

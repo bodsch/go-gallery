@@ -2,6 +2,7 @@ package main
 
 import (
 	"flag"
+	"fmt"
 	"log"
 	"net/http"
 	"os"
@@ -21,7 +22,65 @@ import (
 	"example.com/gallery/internal/web"
 )
 
+// via -ldflags "-X main.version=1.2.3 -X main.commit=$(git rev-parse --short HEAD) -X main.date=$(date -u +%FT%TZ)"
+var (
+	version = "dev"
+	commit  = ""
+	date    = ""
+)
+
+var (
+	flVersion    = flag.Bool("version", false, "Programmversion ausgeben und beenden")
+	flHelp       = flag.Bool("help", false, "Kurzhilfe anzeigen und beenden")
+	flConfigDump = flag.Bool("config-dump", false, "Beispiel-Konfig auf stdout ausgeben und beenden")
+	// vorhandenes -config Flag unverändert weiter nutzen
+)
+
+func usage() {
+	fmt.Fprintf(os.Stdout, `gallery
+
+Usage:
+  gallery -config config.yaml
+  gallery -version
+  gallery -config-dump
+  gallery -help
+
+Flags:
+  -config         Pfad zur YAML-Konfiguration (default "config.yaml")
+  -version        Version ausgeben und beenden
+  -config-dump    vollständige Beispiel-Konfiguration auf stdout
+  -help           Kurzhilfe anzeigen
+`)
+}
+
 func main() {
+	flag.Parse()
+
+	// --help
+	if *flHelp {
+		usage()
+		os.Exit(0)
+	}
+
+	// --version
+	if *flVersion {
+		v := version
+		if commit != "" {
+			v += " (" + commit + ")"
+		}
+		if date != "" {
+			v += " " + date
+		}
+		fmt.Fprintln(os.Stdout, v)
+		os.Exit(0)
+	}
+
+	// --content-dump
+	if *flConfigDump {
+		fmt.Fprintln(os.Stdout, config.DefaultConfigYAML())
+		os.Exit(0)
+	}
+
 	cfgPath := flag.String("config", "config.yaml", "path to config file")
 	flag.Parse()
 

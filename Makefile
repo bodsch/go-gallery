@@ -1,14 +1,22 @@
+## --- Versionierung (ENV hat Vorrang, sonst Fallbacks) ---
+VERSION    ?= "1.0.0"
+COMMIT     ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
+DATE       ?= "2025-08-26"
+
 # ---- config ----
 BIN        := gallery
 CMD        := ./cmd/gallery
 CONFIG     ?= example.config.yaml
 GO         ?= go
 GOFLAGS    ?= -trimpath -buildvcs=true
-LDFLAGS    ?=
+LDFLAGS := -s -w \
+  -X 'main.version=$(VERSION)' \
+  -X 'main.commit=$(COMMIT)' \
+  -X 'main.date=$(DATE)'
 TAGS       ?=
 
 # Cross Build (anpassbar)
-TARGETS    ?= linux/amd64 linux/arm64 darwin/amd64 darwin/arm64
+PLATFORMS  ?= linux/amd64 linux/arm64 darwin/amd64 darwin/arm64
 
 # ---- helpers ----
 define build_target
@@ -47,7 +55,7 @@ test:
 .PHONY: build
 build:
 	@mkdir -p bin
-	$(GO) build $(GOFLAGS) -tags '$(TAGS)' -ldflags '$(LDFLAGS)' -o bin/$(BIN) $(CMD)
+	$(GO) build $(GOFLAGS) -ldflags '$(LDFLAGS)' -o bin/$(BIN) $(CMD)
 
 .PHONY: run
 run: build
@@ -57,21 +65,24 @@ run: build
 clean:
 	@rm -rf bin dist
 
+.PHONY: print-version
+print-version:
+	@echo "version=$(VERSION) commit=$(COMMIT) date=$(DATE)"
+
 # ---- release ----
 .PHONY: release
 release:
+	@set -e
 	@mkdir -p dist
-	$(foreach t,$(TARGETS),$(call build_target,$(t)))
-	@cd dist && sha256sum * > SHA256SUMS || shasum -a 256 * > SHA256SUMS
-
-# ---- docker (optional) ----
-.PHONY: docker-build
-docker-build:
-	docker build -t $(BIN):local .
-
-.PHONY: docker-run
-docker-run:
-	docker run --rm -p 8080:8080 -v $$(pwd)/:/app -w /app $(BIN):local ./bin/$(BIN) -config $(CONFIG)
+	@for p in $(PLATFORMS); do \
+	  GOOS=$${p%/*}; GOARCH=$${p#*/}; \
+	  echo ">> build $$GOOS/$$GOARCH"; \
+	  BIN="dist/gallery_$${GOOS}_$${GOARCH}"; \
+	  [ "$$GOOS" = "windows" ] && BIN="$${BIN}.exe"; \
+	  CGO_ENABLED=0 GOOS=$$GOOS GOARCH=$$GOARCH \
+	    go build -trimpath -buildvcs=true -ldflags '$(LDFLAGS)' \
+	      -o "$$BIN" ./cmd/gallery; \
+	done
 
 # ---- help ----
 .PHONY: help

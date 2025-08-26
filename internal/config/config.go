@@ -1,3 +1,13 @@
+// Package config lädt und validiert die YAML-Konfiguration und stellt
+// bequeme Getter für Durations und Bytegrößen bereit.
+//
+// Hauptbereiche (YAML):
+//
+//	server        : Basisbetrieb (Addr, Root, Logging, Titel, PerPage, Secret, Cookie, Metrics)
+//	thumbnails    : Cache (dir/ttl/max_size), Janitor-Intervall, Prewarm
+//	session       : MaxAge, IdleTimeout, RenewBefore, RollingIdle
+//	authentication: htpasswd{path}, ldap{addr, user_dn_template, group_search{...}, ...}
+//	albums[]      : key, name, dir, public, require_login, require_groups[], allow_users[]
 package config
 
 import (
@@ -12,117 +22,112 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
+// Config ist die Wurzelstruktur der YAML-Datei.
 type Config struct {
 	Server         Server         `yaml:"server"`
 	Authentication Authentication `yaml:"authentication"`
 	Albums         []Album        `yaml:"albums"`
-	Thumbs         Thumbs         `yaml:"thumbnails"` // NEU
-	Session        Session        `yaml:"session"`    // NEU: Session-Optionen
+	Thumbs         Thumbs         `yaml:"thumbnails"` // Thumbnail-/Cache-Konfiguration
+	Session        Session        `yaml:"session"`    // Session-Optionen
 }
 
+// Server enthält globale Servereinstellungen.
 type Server struct {
-	Addr          string `yaml:"addr"`
-	Root          string `yaml:"root"`
-	Secret        string `yaml:"secret"`
-	CookieName    string `yaml:"cookie_name"`
-	Title         string `yaml:"title"`
-	LogLevel      string `yaml:"log_level"`  // "info" | "debug" | "warn" | "error"
-	LogFormat     string `yaml:"log_format"` // "text" | "json"
-	PerPage       int    `yaml:"per_page"`
-	MetricsAddr   string `yaml:"metrics_addr"`    // z.B. ":9090"; leer = deaktiviert
-	ThumbCacheDir string `yaml:"thumb_cache_dir"` // NEU: zentrales Cache-Verzeichnis
+	Addr        string `yaml:"addr"`         // HTTP Listen-Adresse, z.B. ":8080"
+	Root        string `yaml:"root"`         // Absoluter Bilder-Root
+	Secret      string `yaml:"secret"`       // HMAC-Secret für Session-Cookie
+	CookieName  string `yaml:"cookie_name"`  // Name des Session-Cookies
+	Title       string `yaml:"title"`        // Seitentitel
+	LogLevel    string `yaml:"log_level"`    // "info" | "debug" | "warn" | "error"
+	LogFormat   string `yaml:"log_format"`   // "text" | "json"
+	PerPage     int    `yaml:"per_page"`     // Default pro Seite [1..200]
+	MetricsAddr string `yaml:"metrics_addr"` // z.B. "127.0.0.1:9099"; leer = deaktiviert
+
+	// Historisch; wird von ResolveThumbCacheDir() übersteuert. Beibehalten für Backward-Compat.
+	ThumbCacheDir string `yaml:"thumb_cache_dir"`
 }
 
+// Authentication konfiguriert die Backends.
 type Authentication struct {
 	LDAP     LDAP     `yaml:"ldap"`
 	HTPasswd HTPasswd `yaml:"htpasswd"`
 }
 
+// LDAP definiert Verbindungs- und Suchparameter.
 type LDAP struct {
-	Addr               string          `yaml:"addr"` //
-	StartTLS           bool            `yaml:"start_tls"`
-	StartTLSAlt        bool            `yaml:"starttls"`
-	Timeout            string          `yaml:"timeout"`
-	Debug              bool            `yaml:"debug"`
-	InsecureSkipVerify bool            `yaml:"insecure_skip_verify"`
-	SkipVerifyAlt      bool            `yaml:"skip_verify"`
-	UserDNTemplate     string          `yaml:"user_dn_template"` // z.B. "uid=%s,ou=users,dc=example,dc=org"
-	GroupsAttr         string          `yaml:"groups_attr"`      //
-	GroupSearch        LDAPGroupSearch `yaml:"group_search"`     //
-	BindDN             string          `yaml:"bind_dn"`          //
-	BindPassword       string          `yaml:"bind_password"`    //
-	/*
-		TODO
-		// Auth/Query-Filter und Attribute
-		UserFilter    string   `yaml:"user_filter"`     // optional, z.B. "(uid=%s)"
-		UsernameAttr  string   `yaml:"username_attr"`   // default "uid"
-		MemberOfAttr  string   `yaml:"memberof_attr"`   // default "memberOf"
-		GroupBaseDN   string   `yaml:"group_base_dn"`   // optional
-		GroupFilter   string   `yaml:"group_filter"`    // z.B. "(&(objectClass=posixGroup)(|(memberUid=%[1]s)(uniqueMember=%[2]s)))"
-		GroupAttr     string   `yaml:"group_attr"`      // default "cn"
-		RequireGroups []string `yaml:"require_groups"`  // optional
+	Addr               string          `yaml:"addr"`                 // ldap:// oder ldaps://
+	StartTLS           bool            `yaml:"start_tls"`            // StartTLS erzwingen
+	StartTLSAlt        bool            `yaml:"starttls"`             // Alias
+	Timeout            string          `yaml:"timeout"`              // "5s"
+	Debug              bool            `yaml:"debug"`                // Verbose Logging
+	InsecureSkipVerify bool            `yaml:"insecure_skip_verify"` // TLS Verify skip
+	SkipVerifyAlt      bool            `yaml:"skip_verify"`          // Alias
+	UserDNTemplate     string          `yaml:"user_dn_template"`     // z.B. "cn=%s,ou=users,dc=example,dc=org"
+	GroupsAttr         string          `yaml:"groups_attr"`          // optional, aktuell nicht verwendet
+	GroupSearch        LDAPGroupSearch `yaml:"group_search"`         // Gruppenauflösung
+	BindDN             string          `yaml:"bind_dn"`              // optionaler Service-Bind
+	BindPassword       string          `yaml:"bind_password"`        // Passwort zum Service-Bind
 
-		// TLS/Verbindung
-		StartTLS           bool   `yaml:"start_tls"`             // bevorzugtes Flag
-		StartTLSAlt        bool   `yaml:"starttls"`              // Alias
-		InsecureSkipVerify bool   `yaml:"insecure_skip_verify"`  // bevorzugtes Flag
-		SkipVerifyAlt      bool   `yaml:"skip_verify"`           // Alias
-		Timeout            string `yaml:"timeout"`               // "5s"
-
-		// Sonstiges
-		Debug bool `yaml:"debug"`
-	*/
+	// Weitere Felder können bei Bedarf ergänzt werden, s. TODO im Code.
 }
 
+// LDAPGroupSearch konfiguriert die Gruppensuche.
 type LDAPGroupSearch struct {
-	BaseDN   string `yaml:"base_dn"`
-	FilterT  string `yaml:"filter_tpl"`
-	NameAttr string `yaml:"name_attr"`
+	BaseDN   string `yaml:"base_dn"`    // z.B. "dc=example,dc=org"
+	FilterT  string `yaml:"filter_tpl"` // z.B. "(&(objectClass=posixGroup)(|(memberUid=%s)(uniqueMember=%s)))"
+	NameAttr string `yaml:"name_attr"`  // Attribut für Gruppennamen, z.B. "cn"
 }
 
+// HTPasswd konfiguriert die Pfadquelle für bcrypt-htpasswd.
 type HTPasswd struct {
 	Path string `yaml:"path"`
 }
 
+// Album beschreibt ein einzelnes Album und dessen Zugriffsregeln.
 type Album struct {
-	Key           string   `yaml:"key"`
-	Name          string   `yaml:"name"`
-	Dir           string   `yaml:"dir"`
-	Public        bool     `yaml:"public"`
-	RequireLogin  bool     `yaml:"require_login"`
-	RequireGroups []string `yaml:"require_groups"`
-	AllowUsers    []string `yaml:"allow_users"`
+	Key           string   `yaml:"key"`            // Slug/Schlüssel (URL)
+	Name          string   `yaml:"name"`           // Anzeigename
+	Dir           string   `yaml:"dir"`            // Relativ zu server.root
+	Public        bool     `yaml:"public"`         // Sichtbar ohne Login
+	RequireLogin  bool     `yaml:"require_login"`  // Login nötig
+	RequireGroups []string `yaml:"require_groups"` // Zugelassen, falls Gruppenschnittmenge
+	AllowUsers    []string `yaml:"allow_users"`    // Whitelist einzelner User
 }
 
+// Thumbs fasst Cache-Einstellungen, Janitor und Prewarm zusammen.
 type Thumbs struct {
 	Cache           ThumbCache `yaml:"cache"`
 	JanitorInterval string     `yaml:"janitor_interval"` // "15m"
 	Prewarm         Prewarm    `yaml:"prewarm"`
 }
 
+// ThumbCache steuert den zentralen Dateicache.
 type ThumbCache struct {
-	Dir     string `yaml:"dir"`      // zentraler Cachepfad
-	TTL     string `yaml:"ttl"`      // "30d" | "720h"
-	MaxSize string `yaml:"max_size"` // "10GiB" | "500MB"
+	Dir     string `yaml:"dir"`      // Cache-Verzeichnis
+	TTL     string `yaml:"ttl"`      // "30d" | "720h" | ""=aus
+	MaxSize string `yaml:"max_size"` // "10GiB" | "500MB" | "0"=unbegrenzt
 }
 
+// Prewarm definiert das optionale Vorwärmen von Thumbnails beim Start.
 type Prewarm struct {
-	Enabled   bool   `yaml:"enabled"`
+	Enabled   bool   `yaml:"enabled"`   // aktivieren
 	PerAlbum  int    `yaml:"per_album"` // 0 → Default 24
-	Total     int    `yaml:"total"`     // 0 → kein Limit
-	Recursive bool   `yaml:"recursive"`
-	Delay     string `yaml:"delay"` // z.B. "3s"
+	Total     int    `yaml:"total"`     // 0 → kein globales Limit
+	Recursive bool   `yaml:"recursive"` // Unterordner
+	Delay     string `yaml:"delay"`     // Pause zwischen Alben, z.B. "3s"
 }
 
+// Session steuert Lebensdauer und Erneuerung des Session-Cookies.
 type Session struct {
-	MaxAge      string `yaml:"max_age"`      // z.B. "24h"
-	IdleTimeout string `yaml:"idle_timeout"` // z.B. "30m"
-	RenewBefore string `yaml:"renew_before"` // z.B. "5m"
-	RollingIdle bool   `yaml:"rolling_idle"` // default true
+	MaxAge      string `yaml:"max_age"`      // "24h"
+	IdleTimeout string `yaml:"idle_timeout"` // "30m"
+	RenewBefore string `yaml:"renew_before"` // "5m"
+	RollingIdle bool   `yaml:"rolling_idle"` // true = Idle bei jedem Request verlängern
 }
 
 /* -------------------------------------------------------------------------- */
 
+// Load lädt und decodiert die YAML-Datei von path, setzt Defaults/Normalisierung.
 func Load(path string) (Config, error) {
 	var cfg Config
 	b, err := os.ReadFile(path)
@@ -138,6 +143,8 @@ func Load(path string) (Config, error) {
 	return cfg, nil
 }
 
+// Validate prüft Pflichtfelder, setzt weitere Defaults und normalisiert Pfade.
+// Gibt einen Fehler zurück, wenn essentielle Felder fehlen/ungültig sind.
 func (c *Config) Validate() error {
 	if c.Server.Addr == "" {
 		c.Server.Addr = ":8080"
@@ -191,6 +198,7 @@ func (c *Config) Validate() error {
 	return nil
 }
 
+// normalize setzt fehlende Felder und migriert Alias-Optionen.
 func (c *Config) normalize() {
 	if strings.TrimSpace(c.Thumbs.JanitorInterval) == "" {
 		c.Thumbs.JanitorInterval = "15m"
@@ -198,24 +206,17 @@ func (c *Config) normalize() {
 	if !fieldSet(c.Session.RollingIdle) {
 		c.Session.RollingIdle = true
 	}
+	// Aliase zusammenführen
 	if !c.Authentication.LDAP.StartTLS && c.Authentication.LDAP.StartTLSAlt {
 		c.Authentication.LDAP.StartTLS = true
 	}
 	if !c.Authentication.LDAP.InsecureSkipVerify && c.Authentication.LDAP.SkipVerifyAlt {
 		c.Authentication.LDAP.InsecureSkipVerify = true
 	}
-	// if c.Authentication.LDAP.UsernameAttr == "" {
-	// 	c.Authentication.LDAP.UsernameAttr = "uid"
-	// }
-	// if c.Authentication.LDAP.MemberOfAttr == "" {
-	// 	c.Authentication.LDAP.MemberOfAttr = "memberOf"
-	// }
-	// if c.Authentication.LDAP.GroupAttr == "" {
-	// 	c.Authentication.LDAP.GroupAttr = "cn"
-	// }
 	if strings.TrimSpace(c.Authentication.LDAP.Timeout) == "" {
 		c.Authentication.LDAP.Timeout = "5s"
 	}
+	// Duplizierte Alias-Zusammenführung beibehalten (Backwards-sicher)
 	if !c.Authentication.LDAP.StartTLS && c.Authentication.LDAP.StartTLSAlt {
 		c.Authentication.LDAP.StartTLS = true
 	}
@@ -224,15 +225,15 @@ func (c *Config) normalize() {
 	}
 }
 
+// fieldSet existiert für semantische Klarheit (bool-Defaults).
 func fieldSet(b bool) bool { return b }
 
-// ---- Thumbs Helpers (neu, mit Fallback auf alte Felder) ----
-
+// ResolveThumbCacheDir bestimmt das effektive Cache-Verzeichnis.
+// Reihenfolge: thumbnails.cache.dir → $XDG_CACHE_HOME/gallery/thumbs → ~/.cache/gallery/thumbs → $TMP/gallery/thumbs.
 func (c *Config) ResolveThumbCacheDir() string {
 	if c.Thumbs.Cache.Dir != "" {
 		return c.Thumbs.Cache.Dir
 	}
-	// Default: $XDG_CACHE_HOME/gallery/thumbs oder ~/.cache/gallery/thumbs
 	base := os.Getenv("XDG_CACHE_HOME")
 	if base == "" {
 		home := os.Getenv("HOME")
@@ -244,16 +245,19 @@ func (c *Config) ResolveThumbCacheDir() string {
 	return filepath.Join(base, "gallery", "thumbs")
 }
 
+// ThumbTTL parst thumbnails.cache.ttl als Dauer. 0 deaktiviert TTL.
 func (c *Config) ThumbTTL() time.Duration {
 	d, _ := parseHumanDuration(c.Thumbs.Cache.TTL)
-	return d // 0 => deaktiviert
+	return d
 }
 
+// ThumbMaxBytes parst thumbnails.cache.max_size als Bytes. 0 = unbegrenzt.
 func (c *Config) ThumbMaxBytes() int64 {
 	n, _ := parseByteSize(c.Thumbs.Cache.MaxSize)
-	return n // 0 => deaktiviert
+	return n
 }
 
+// ThumbJanitorEvery parst thumbnails.janitor_interval. Default 15m.
 func (c *Config) ThumbJanitorEvery() time.Duration {
 	s := strings.TrimSpace(c.Thumbs.JanitorInterval)
 	if s == "" {
@@ -266,6 +270,7 @@ func (c *Config) ThumbJanitorEvery() time.Duration {
 	return d
 }
 
+// PrewarmDelay parst thumbnails.prewarm.delay. Ungültig/leer → 0.
 func (c *Config) PrewarmDelay() time.Duration {
 	if strings.TrimSpace(c.Thumbs.Prewarm.Delay) == "" {
 		return 0
@@ -277,15 +282,17 @@ func (c *Config) PrewarmDelay() time.Duration {
 	return d
 }
 
-// ---------- Session Helpers ----------
+/* ----------------------------- Session Helpers ---------------------------- */
 
+// SessionMaxAge parst session.max_age. 0 → Manager-Default.
 func (c *Config) SessionMaxAge() time.Duration {
 	if d, err := parseHumanDuration(c.Session.MaxAge); err == nil {
 		return d
 	}
-	return 0 // 0 → Manager-Default
+	return 0
 }
 
+// SessionIdle parst session.idle_timeout. 0 → aus.
 func (c *Config) SessionIdle() time.Duration {
 	if d, err := parseHumanDuration(c.Session.IdleTimeout); err == nil {
 		return d
@@ -293,6 +300,7 @@ func (c *Config) SessionIdle() time.Duration {
 	return 0
 }
 
+// SessionRenew parst session.renew_before. 0 → aus.
 func (c *Config) SessionRenew() time.Duration {
 	if d, err := parseHumanDuration(c.Session.RenewBefore); err == nil {
 		return d
@@ -300,10 +308,12 @@ func (c *Config) SessionRenew() time.Duration {
 	return 0
 }
 
+// SessionRolling gibt session.rolling_idle zurück.
 func (c *Config) SessionRolling() bool { return c.Session.RollingIdle }
 
-// ---- Parsing ----
+/* --------------------------------- Parser --------------------------------- */
 
+// parseHumanDuration erweitert time.ParseDuration um Suffixe 'd' und 'w'.
 func parseHumanDuration(s string) (time.Duration, error) {
 	if s == "" {
 		return 0, nil
@@ -325,6 +335,7 @@ func parseHumanDuration(s string) (time.Duration, error) {
 	return time.ParseDuration(s)
 }
 
+// parseByteSize versteht SI/IEC-Suffixe, z.B. "10GiB", "500MB", "64k".
 func parseByteSize(s string) (int64, error) {
 	if s == "" {
 		return 0, nil

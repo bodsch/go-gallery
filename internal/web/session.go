@@ -14,10 +14,10 @@ import (
 
 // Session ist der Cookie-Inhalt. Zeitfelder in Unix-Sekunden.
 type Session struct {
-	User   string   `json:"u"`           // Nutzername
-	Groups []string `json:"g,omitempty"` // Gruppen
-	Iat    int64    `json:"iat"`         // issued-at
-	Exp    int64    `json:"exp"`         // absolute Expiry
+	User   string   `json:"u"`              // Nutzername
+	Groups []string `json:"g,omitempty"`    // Gruppen
+	Iat    int64    `json:"iat"`            // issued-at
+	Exp    int64    `json:"exp"`            // absolute Expiry
 	Last   int64    `json:"last,omitempty"` // letzter Zugriff (für Idle-Timeout)
 }
 

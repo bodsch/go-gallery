@@ -1,5 +1,23 @@
 # simple Gallery in go
 
+```bash
+bin/gallery --help
+gallery
+
+Usage:
+  gallery -config config.yaml
+  gallery -version
+  gallery -config-dump
+  gallery -help
+
+Flags:
+  -config         Pfad zur YAML-Konfiguration (default "config.yaml")
+  -version        Version ausgeben und beenden
+  -config-dump    vollständige Beispiel-Konfiguration auf stdout
+  -help           Kurzhilfe anzeigen
+```
+
+
 ## Features
 - Alben (öffentlich, login-pflichtig, gruppen-/userbasiert)
 - Zwei Auth-Backends: LDAP und htpasswd (kombinierbar)
@@ -50,16 +68,6 @@ location / {
 }
 ```
 
-## build
-
-```bash
-export GOPATH="$HOME/src/go"
-export GOMODCACHE=$GOPATH/pkg/mod
-
-make
-
-bin/gallery -config config.yaml
-```
 
 ## config
 
@@ -161,3 +169,35 @@ albums:
 
 
 
+
+## build
+
+```bash
+export GOPATH="$HOME/src/go"
+export GOMODCACHE=$GOPATH/pkg/mod
+```
+
+```bash
+make
+
+ls -1 bin/
+gallery
+
+bin/gallery -config config.yaml
+```
+
+or 
+
+```bash
+make release
+>> build linux/amd64
+>> build linux/arm64
+>> build darwin/amd64
+>> build darwin/arm64
+
+ls -1 dist/
+gallery_darwin_amd64
+gallery_darwin_arm64
+gallery_linux_amd64
+gallery_linux_arm64
+```

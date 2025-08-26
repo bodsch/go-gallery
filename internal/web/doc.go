@@ -12,9 +12,11 @@
 //   - Lazy-Loading  : ?fragment=1 liefert nur Item-HTML + X-Next-URL
 //
 // Sichtbarkeitsregeln pro Album:
-//   Public=true → sichtbar für alle
-//   sonst: require_login || require_groups || allow_users → nur mit Session/Passender Gruppe/Whitelist
+//
+//	Public=true → sichtbar für alle
+//	sonst: require_login || require_groups || allow_users → nur mit Session/Passender Gruppe/Whitelist
 //
 // Pagination:
-//   GET /album/<key>?page=N&per=P   mit Serverseitigem Vorbereiten der Thumbs (Schedule)
+//
+//	GET /album/<key>?page=N&per=P   mit Serverseitigem Vorbereiten der Thumbs (Schedule)
 package web
