@@ -51,6 +51,10 @@ tidy:
 test:
 	$(GO) test ./...
 
+.PHONY: race
+race:
+	$(GO) test ./... -race
+
 # ---- build/run ----
 .PHONY: build
 build:

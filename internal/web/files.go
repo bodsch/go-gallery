@@ -10,6 +10,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"example.com/gallery/internal/logx"
 )
 
 // Item beschreibt eine Bilddatei im Album (relativer Pfad).
@@ -18,6 +20,8 @@ type Item struct {
 	RelPath string
 	Size    int64
 	Mod     time.Time
+
+	log *logx.Logger
 }
 
 var imgExt = map[string]struct{}{

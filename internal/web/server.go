@@ -424,23 +424,78 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 // handleThumbs liefert Thumbnails aus dem zentralen Cache, erzeugt bei Bedarf.
 func (s *Server) handleThumbs(w http.ResponseWriter, r *http.Request) {
 	rel := strings.TrimPrefix(r.URL.Path, "/thumbs/")
+	rel = s.mapKeyToDir(rel) // <- NEU
+
 	full, ok := safeJoin(s.cfg.Server.Root, rel)
 	if !ok {
+		if s.log != nil {
+			s.log.Errorf(`thumb serve denied rel=%q`, rel)
+		}
 		http.NotFound(w, r)
 		return
 	}
-	_ = s.thumbs.Serve(w, r, full)
+	ww := &rwc{ResponseWriter: w}
+	if err := s.thumbs.Serve(ww, r, full); err != nil {
+		if s.log != nil {
+			s.log.Errorf(`thumb serve error src=%q err=%v`, full, err)
+		}
+		return
+	}
+	if s.log != nil {
+		if ww.status == http.StatusOK {
+			s.log.Infof(`thumb served src=%q`, full)
+		} else {
+			s.log.Errorf(`thumb not served src=%q status=%d`, full, ww.status)
+		}
+	}
 }
 
 // handleFiles liefert Originaldateien mit korrekt gesetztem MIME-Type.
 func (s *Server) handleFiles(w http.ResponseWriter, r *http.Request) {
 	rel := strings.TrimPrefix(r.URL.Path, "/files/")
+	rel = s.mapKeyToDir(rel) // <- NEU
+
 	full, ok := safeJoin(s.cfg.Server.Root, rel)
 	if !ok {
+		if s.log != nil {
+			s.log.Errorf(`file serve denied rel=%q`, rel)
+		}
 		http.NotFound(w, r)
 		return
 	}
-	serveFile(w, r, full, "")
+	ww := &rwc{ResponseWriter: w}
+	serveFile(ww, r, full, "")
+	if s.log != nil {
+		if ww.status == http.StatusOK {
+			s.log.Infof(`file served path=%q`, full)
+		} else {
+			s.log.Errorf(`file not served path=%q status=%d`, full, ww.status)
+		}
+	}
+}
+
+// mapKeyToDir wandelt URLs der Form "KEY/rest" in "DIR/rest" um.
+// Falls KEY unbekannt ist, bleibt rel unverändert.
+func (s *Server) mapKeyToDir(rel string) string {
+	key := firstSegment(rel)
+	if key == "" {
+		return rel
+	}
+	for _, a := range s.cfg.Albums {
+		if a.Key == key {
+			rest := strings.TrimPrefix(rel, key)
+			rest = strings.TrimPrefix(rest, "/")
+			if a.Dir == "" || a.Dir == "." {
+				return rest
+			}
+			return a.Dir + "/" + rest
+		}
+	}
+	// Debug-Log, wenn kein Mapping existiert
+	if s.log != nil && s.log.Enabled(logx.Debug) {
+		s.log.Debugf(`mapKeyToDir: unknown key=%q rel=%q -> unchanged`, key, rel)
+	}
+	return rel
 }
 
 // debugAlbums gibt die aufgelösten Alben samt Pfaden aus (Debug-Hilfe).
@@ -473,6 +528,13 @@ type rwc struct {
 }
 
 func (w *rwc) WriteHeader(s int) { w.status = s; w.ResponseWriter.WriteHeader(s) }
+
+func (w *rwc) Write(b []byte) (int, error) {
+	if w.status == 0 {
+		w.status = http.StatusOK
+	}
+	return w.ResponseWriter.Write(b)
+}
 
 // atoiDefault parst eine Ganzzahl, liefert bei Fehler den Defaultwert.
 func atoiDefault(s string, d int) int {
