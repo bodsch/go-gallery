@@ -41,6 +41,19 @@ type Server struct {
 	thumbs      *thumbs.Service
 	mux         *http.ServeMux
 	lim         *rateLimiter
+	basePath    string
+}
+
+// normalizeBasePath: "" oder "/prefix" ohne trailing "/".
+func normalizeBasePath(s string) string {
+	s = strings.TrimSpace(s)
+	if s == "" || s == "/" {
+		return ""
+	}
+	if !strings.HasPrefix(s, "/") {
+		s = "/" + s
+	}
+	return strings.TrimRight(s, "/")
 }
 
 // NewServer initialisiert den HTTP-Handler mit sämtlichen Routen und Middleware.
@@ -82,12 +95,27 @@ func NewServer(cfg config.Config, auth Authenticator, repo albumStore, thumbSvc 
 			baseBackoff: 500 * time.Millisecond,
 			maxBackoff:  10 * time.Second,
 		},
+		basePath: normalizeBasePath(cfg.Server.BasePath),
 	}
 
-	tpl := template.New("root").Funcs(template.FuncMap{
-		// safe erlaubt bewusstes Einfügen von bereits vertrauenswürdigem HTML.
+	// Templates + Helper
+	funcs := template.FuncMap{
 		"safe": func(s string) template.HTML { return template.HTML(s) },
-	})
+		"url": func(p string) string {
+			if p == "" || p[0] != '/' {
+				p = "/" + p
+			}
+			if s.basePath == "" {
+				return p
+			}
+			// doppelte Präfixe vermeiden
+			if strings.HasPrefix(p, s.basePath+"/") || p == s.basePath {
+				return p
+			}
+			return s.basePath + p
+		},
+	}
+	tpl := template.New("root").Funcs(funcs)
 	t, err := tpl.ParseFS(templatesFS, "templates/*.html")
 	if err != nil {
 		panic(err)
@@ -110,6 +138,29 @@ func NewServer(cfg config.Config, auth Authenticator, repo albumStore, thumbSvc 
 
 	instance = s
 
+	// Prefix-Wrapper (für /gallery-Betrieb)
+	var root http.Handler = s.mux
+	if s.basePath != "" {
+		root = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == s.basePath {
+				r2 := r.Clone(r.Context())
+				r2.URL.Path = "/"
+				s.mux.ServeHTTP(w, r2)
+				return
+			}
+			if strings.HasPrefix(r.URL.Path, s.basePath+"/") {
+				r2 := r.Clone(r.Context())
+				r2.URL.Path = strings.TrimPrefix(r.URL.Path, s.basePath)
+				if r2.URL.Path == "" {
+					r2.URL.Path = "/"
+				}
+				s.mux.ServeHTTP(w, r2)
+				return
+			}
+			http.NotFound(w, r)
+		})
+	}
+
 	// Recover + Session-Refresh-Middleware
 	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		defer func() {
@@ -130,10 +181,38 @@ func NewServer(cfg config.Config, auth Authenticator, repo albumStore, thumbSvc 
 		default:
 			s.sess.MaybeRefresh(w, r)
 		}
-		s.mux.ServeHTTP(w, r)
+		root.ServeHTTP(w, r)
 	})
 
 	return WithSecurityHeaders(h, SecurityOpts{})
+}
+
+// redirect berücksichtigt basePath und vermeidet doppelte Präfixe.
+func (s *Server) redirect(w http.ResponseWriter, r *http.Request, path string, code int) {
+	if path == "" {
+		path = "/"
+	}
+	if path[0] != '/' {
+		path = "/" + path
+	}
+	if s.basePath != "" && !strings.HasPrefix(path, s.basePath) {
+		path = s.basePath + path
+	}
+	http.Redirect(w, r, path, code)
+}
+
+// joinBase baut eine externe URL inkl. basePath.
+func (s *Server) joinBase(p string) string {
+	if p == "" {
+		p = "/"
+	}
+	if p[0] != '/' {
+		p = "/" + p
+	}
+	if s.basePath == "" || strings.HasPrefix(p, s.basePath) {
+		return p
+	}
+	return s.basePath + p
 }
 
 // handleIndex rendert die Startseite mit allen sichtbaren Alben.
@@ -194,7 +273,7 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 
 // handleAlbumRoot leitet /album auf / um.
 func (s *Server) handleAlbumRoot(w http.ResponseWriter, r *http.Request) {
-	http.Redirect(w, r, "/", http.StatusSeeOther)
+	s.redirect(w, r, "/", http.StatusSeeOther)
 }
 
 // handleAlbum rendert ein Album mit Pagination und optionalem Fragment-Rendering
@@ -203,7 +282,7 @@ func (s *Server) handleAlbum(w http.ResponseWriter, r *http.Request) {
 	rest := strings.TrimPrefix(r.URL.Path, "/album/")
 	rest = strings.Trim(rest, "/")
 	if rest == "" {
-		http.Redirect(w, r, "/", http.StatusSeeOther)
+		s.redirect(w, r, "/", http.StatusSeeOther)
 		return
 	}
 	if i := strings.IndexByte(rest, '/'); i >= 0 {
@@ -227,7 +306,8 @@ func (s *Server) handleAlbum(w http.ResponseWriter, r *http.Request) {
 	}
 	if !canSee(user, groups, al) {
 		if user == "" {
-			http.Redirect(w, r, "/login?next="+urlQueryEscape(r.URL.RequestURI()), http.StatusSeeOther)
+			next := s.joinBase(r.URL.RequestURI())
+			s.redirect(w, r, "/login?next="+urlQueryEscape(next), http.StatusSeeOther)
 			return
 		}
 		http.Error(w, "forbidden", http.StatusForbidden)
@@ -277,7 +357,7 @@ func (s *Server) handleAlbum(w http.ResponseWriter, r *http.Request) {
 	// Fragment-Rendering für Lazy-Loading
 	if r.URL.Query().Get("fragment") == "1" {
 		if hasNext {
-			w.Header().Set("X-Next-URL", nextURL)
+			w.Header().Set("X-Next-URL", s.joinBase(nextURL))
 		} else {
 			w.Header().Set("X-Next-URL", "")
 		}
@@ -303,8 +383,8 @@ func (s *Server) handleAlbum(w http.ResponseWriter, r *http.Request) {
 		"Total":       total,
 		"HasNext":     hasNext,
 		"HasPrev":     hasPrev,
-		"NextURL":     nextURL,
-		"PrevURL":     prevURL,
+		"NextURL":     s.joinBase(nextURL),
+		"PrevURL":     s.joinBase(prevURL),
 		"AuthEnabled": s.authEnabled,
 	}); err != nil {
 		if s.log != nil {
@@ -379,7 +459,9 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		u, groups, err := s.auth.Authenticate(username, password)
 		if err != nil {
 			metrics.RecordLogin("error")
+
 			s.log.Warnf(`login: auth error for user=%q: %v`, username, err)
+
 			s.lim.Fail(ip, username)
 			s.render(w, r, "login.html", map[string]any{
 				"Title":     "Anmelden",
@@ -409,7 +491,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		if next == "" {
 			next = "/"
 		}
-		http.Redirect(w, r, next, http.StatusSeeOther)
+		s.redirect(w, r, next, http.StatusSeeOther)
 		return
 	}
 	http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -418,13 +500,13 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 // handleLogout beendet die Session und leitet zur Startseite.
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 	s.sess.Clear(w, r)
-	http.Redirect(w, r, "/", http.StatusSeeOther)
+	s.redirect(w, r, "/", http.StatusSeeOther)
 }
 
 // handleThumbs liefert Thumbnails aus dem zentralen Cache, erzeugt bei Bedarf.
 func (s *Server) handleThumbs(w http.ResponseWriter, r *http.Request) {
 	rel := strings.TrimPrefix(r.URL.Path, "/thumbs/")
-	rel = s.mapKeyToDir(rel) // <- NEU
+	rel = s.mapKeyToDir(rel)
 
 	full, ok := safeJoin(s.cfg.Server.Root, rel)
 	if !ok {
@@ -453,7 +535,7 @@ func (s *Server) handleThumbs(w http.ResponseWriter, r *http.Request) {
 // handleFiles liefert Originaldateien mit korrekt gesetztem MIME-Type.
 func (s *Server) handleFiles(w http.ResponseWriter, r *http.Request) {
 	rel := strings.TrimPrefix(r.URL.Path, "/files/")
-	rel = s.mapKeyToDir(rel) // <- NEU
+	rel = s.mapKeyToDir(rel)
 
 	full, ok := safeJoin(s.cfg.Server.Root, rel)
 	if !ok {

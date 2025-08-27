@@ -42,6 +42,7 @@ type Server struct {
 	LogFormat   string `yaml:"log_format"`   // "text" | "json"
 	PerPage     int    `yaml:"per_page"`     // Default pro Seite [1..200]
 	MetricsAddr string `yaml:"metrics_addr"` // z.B. "127.0.0.1:9099"; leer = deaktiviert
+	BasePath    string `yaml:"base_path"`    // "/gallery" oder ""
 
 	// Historisch; wird von ResolveThumbCacheDir() übersteuert. Beibehalten für Backward-Compat.
 	ThumbCacheDir string `yaml:"thumb_cache_dir"`
@@ -223,6 +224,15 @@ func (c *Config) normalize() {
 	if !c.Authentication.LDAP.InsecureSkipVerify && c.Authentication.LDAP.SkipVerifyAlt {
 		c.Authentication.LDAP.InsecureSkipVerify = true
 	}
+
+	bp := strings.TrimSpace(c.Server.BasePath)
+	if bp == "/" {
+		bp = ""
+	}
+	if bp != "" && !strings.HasPrefix(bp, "/") {
+		bp = "/" + bp
+	}
+	c.Server.BasePath = strings.TrimRight(bp, "/")
 }
 
 // fieldSet existiert für semantische Klarheit (bool-Defaults).

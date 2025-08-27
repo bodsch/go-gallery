@@ -1,11 +1,12 @@
 {{ define "album_items.html" }}
   {{- range $i, $it := .Items }}
   <a class="card photo"
-     href="/files/{{ $.Album.Key }}/{{ $it.RelPath }}"
-     data-full="/files/{{ $.Album.Key }}/{{ $it.RelPath }}"
+     href="{{ url (printf "/files/%s/%s" $.Album.Key $it.RelPath) }}"
+     data-full="{{ url (printf "/files/%s/%s" $.Album.Key $it.RelPath) }}"
      data-index="{{ $i }}">
-    <img loading="lazy" src="/thumbs/{{ $.Album.Key }}/{{ $it.RelPath }}" alt="{{ $it.Name }}">
-    <div class="caption">{{ $it.Name }}</div>
+    <img loading="lazy"
+         src="{{ url (printf "/thumbs/%s/%s" $.Album.Key $it.RelPath) }}"
+         alt="{{ $it.Name }}">
   </a>
   {{- end }}
 {{ end }}

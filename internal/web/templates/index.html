@@ -3,7 +3,7 @@
 <h1>Alben</h1>
 <div class="albums">
   {{- range .Albums }}
-  <a class="card" href="/album/{{ .Key }}">
+  <a class="card" href="{{ url (printf "/album/%s" .Key) }}">
     <div class="card-body">
       <div class="title">{{ .Name }}</div>
       {{ if .Public }}

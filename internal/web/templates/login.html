@@ -1,7 +1,7 @@
 {{ define "login.html" }}
 {{ template "layout_start" . }}
 <h1>Login</h1>
-<form method="post" class="form">
+<form method="post" action="{{ url "/login" }}" class="form">
   {{ if .Error }}<div class="error">{{ .Error }}</div>{{ end }}
   <label>Nutzername <input name="username" autocomplete="username" required></label>
   <label>Passwort <input type="password" name="password" autocomplete="current-password" required></label>
