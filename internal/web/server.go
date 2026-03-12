@@ -14,10 +14,10 @@ import (
 	"sync"
 	"time"
 
-	"example.com/gallery/internal/config"
-	"example.com/gallery/internal/logx"
-	"example.com/gallery/internal/metrics"
-	"example.com/gallery/internal/thumbs"
+	"bodsch.me/gallery/internal/config"
+	"bodsch.me/gallery/internal/logx"
+	"bodsch.me/gallery/internal/metrics"
+	"bodsch.me/gallery/internal/thumbs"
 )
 
 // albumStore abstrahiert den Zugriff auf konfigurierte Alben.
@@ -42,6 +42,7 @@ type Server struct {
 	mux         *http.ServeMux
 	lim         *rateLimiter
 	basePath    string
+	handler     http.Handler
 }
 
 // normalizeBasePath: "" oder "/prefix" ohne trailing "/".
@@ -184,7 +185,13 @@ func NewServer(cfg config.Config, auth Authenticator, repo albumStore, thumbSvc 
 		root.ServeHTTP(w, r)
 	})
 
-	return WithSecurityHeaders(h, SecurityOpts{})
+	s.handler = WithSecurityHeaders(h, SecurityOpts{})
+	return s
+	// return WithSecurityHeaders(h, SecurityOpts{})
+}
+
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	s.handler.ServeHTTP(w, r)
 }
 
 // redirect berücksichtigt basePath und vermeidet doppelte Präfixe.

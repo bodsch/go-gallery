@@ -2,8 +2,8 @@
 package web
 
 import (
-	"example.com/gallery/internal/albums"
-	"example.com/gallery/internal/config"
+	"bodsch.me/gallery/internal/albums"
+	"bodsch.me/gallery/internal/config"
 )
 
 // Instance gibt die laufende Serverinstanz zurück (für Reload/Updates).

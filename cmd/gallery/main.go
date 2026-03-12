@@ -12,14 +12,14 @@ import (
 	"syscall"
 	"time"
 
-	"example.com/gallery/internal/albums"
-	"example.com/gallery/internal/auth/htpasswd"
-	"example.com/gallery/internal/auth/ldapauth"
-	"example.com/gallery/internal/config"
-	"example.com/gallery/internal/logx"
-	"example.com/gallery/internal/metrics"
-	"example.com/gallery/internal/thumbs"
-	"example.com/gallery/internal/web"
+	"bodsch.me/gallery/internal/albums"
+	"bodsch.me/gallery/internal/auth/htpasswd"
+	"bodsch.me/gallery/internal/auth/ldapauth"
+	"bodsch.me/gallery/internal/config"
+	"bodsch.me/gallery/internal/logx"
+	"bodsch.me/gallery/internal/metrics"
+	"bodsch.me/gallery/internal/thumbs"
+	"bodsch.me/gallery/internal/web"
 )
 
 // via -ldflags "-X main.version=1.2.3 -X main.commit=$(git rev-parse --short HEAD) -X main.date=$(date -u +%FT%TZ)"

@@ -9,9 +9,9 @@ import (
 
 	"github.com/go-ldap/ldap/v3"
 
-	"example.com/gallery/internal/config"
-	"example.com/gallery/internal/logx"
-	"example.com/gallery/internal/metrics"
+	"bodsch.me/gallery/internal/config"
+	"bodsch.me/gallery/internal/logx"
+	"bodsch.me/gallery/internal/metrics"
 )
 
 type LDAPAuth struct {

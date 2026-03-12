@@ -1,4 +1,4 @@
-module example.com/gallery
+module bodsch.me/gallery
 
 go 1.23.0
 

@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"example.com/gallery/internal/config"
+	"bodsch.me/gallery/internal/config"
 )
 
 // --- canSee Matrix ---

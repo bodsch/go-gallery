@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"example.com/gallery/internal/logx"
+	"bodsch.me/gallery/internal/logx"
 )
 
 // Item beschreibt eine Bilddatei im Album (relativer Pfad).

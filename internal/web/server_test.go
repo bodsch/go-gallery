@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"example.com/gallery/internal/config"
-	"example.com/gallery/internal/thumbs"
+	"bodsch.me/gallery/internal/config"
+	"bodsch.me/gallery/internal/thumbs"
 )
 
 // ---- Stub Auth ----

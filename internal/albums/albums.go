@@ -4,7 +4,7 @@ import (
 	"sort"
 	"strings"
 
-	"example.com/gallery/internal/config"
+	"bodsch.me/gallery/internal/config"
 )
 
 type Album = config.Album

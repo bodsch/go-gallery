@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"example.com/gallery/internal/config"
+	"bodsch.me/gallery/internal/config"
 )
 
 func TestHealthz_OK(t *testing.T) {

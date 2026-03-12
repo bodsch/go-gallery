@@ -3,7 +3,7 @@ package web
 import (
 	"testing"
 
-	"example.com/gallery/internal/config"
+	"bodsch.me/gallery/internal/config"
 )
 
 func TestMapKeyToDir(t *testing.T) {

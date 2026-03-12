@@ -9,8 +9,8 @@ import (
 
 	"github.com/tg123/go-htpasswd"
 
-	"example.com/gallery/internal/config"
-	"example.com/gallery/internal/logx"
+	"bodsch.me/gallery/internal/config"
+	"bodsch.me/gallery/internal/logx"
 )
 
 type Auth struct {

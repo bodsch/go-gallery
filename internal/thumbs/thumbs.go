@@ -28,9 +28,9 @@ import (
 
 	"golang.org/x/image/draw"
 
-	"example.com/gallery/internal/cache"
-	"example.com/gallery/internal/logx"
-	"example.com/gallery/internal/metrics"
+	"bodsch.me/gallery/internal/cache"
+	"bodsch.me/gallery/internal/logx"
+	"bodsch.me/gallery/internal/metrics"
 )
 
 // Service kapselt Thumbnail-Erzeugung und -Auslieferung.
