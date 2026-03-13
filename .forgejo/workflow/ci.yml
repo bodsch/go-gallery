@@ -1,0 +1,71 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+jobs:
+  test-and-build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.22"
+
+      - name: Show Go version
+        run: go version
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential
+
+      - name: Go mod download
+        run: go mod download
+
+      - name: Go mod verify
+        run: go mod verify
+
+      #- name: Run tests
+      #  run: make test
+
+      - name: Build binaries
+        run: make build
+
+      #- name: Prepare artifacts
+      #  run: |
+      #    mkdir -p dist/bin
+      #    mkdir -p dist/systemd
+      #    mkdir -p dist/configs
+      #
+      #    cp bin/diaryd dist/bin/
+      #    cp bin/diaryweb dist/bin/
+      #
+      #    if [ -f configs/config.example.yaml ]; then
+      #      cp configs/config.example.yaml dist/configs/
+      #    fi
+      #
+      #    if [ -f configs/web.example.yaml ]; then
+      #      cp configs/web.example.yaml dist/configs/
+      #    fi
+      #
+      #    if [ -f packaging/systemd/diary-api.service ]; then
+      #      cp packaging/systemd/diary-api.service dist/systemd/
+      #    fi
+      #
+      #    if [ -f packaging/systemd/diary-web.service ]; then
+      #      cp packaging/systemd/diary-web.service dist/systemd/
+      #    fi
+
+      # - name: Upload build artifacts
+      #   uses: actions/upload-artifact@v4
+      #   with:
+      #     name: diary-service-linux-amd64
+      #     path: dist/
