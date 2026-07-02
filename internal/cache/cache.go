@@ -3,6 +3,7 @@ package cache
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"io/fs"
 	"net/http"
 	"os"
@@ -73,7 +74,15 @@ func (m *Manager) Serve(w http.ResponseWriter, r *http.Request, path string, fi 
 	w.Header().Set("Content-Type", "image/jpeg")
 	w.Header().Set("Cache-Control", "public, max-age=604800, immutable")
 	w.Header().Set("Last-Modified", fi.ModTime().UTC().Format(http.TimeFormat))
+	// ETag ermöglicht bedingte Requests (If-None-Match → 304); ServeContent
+	// wertet den Header selbstständig aus.
+	w.Header().Set("Etag", httpETag(fi))
 	http.ServeContent(w, r, filepath.Base(path), fi.ModTime(), f)
+}
+
+// httpETag bildet einen starken Validator aus Dateigröße und ModTime.
+func httpETag(fi os.FileInfo) string {
+	return fmt.Sprintf(`"%x-%x"`, fi.Size(), fi.ModTime().UnixNano())
 }
 
 func (m *Manager) CommitTemp(tmp, final string) error {

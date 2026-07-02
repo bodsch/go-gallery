@@ -8,11 +8,12 @@ server:
   root: "/data/pics"
   log_level: "info"          # info|debug
   log_format: "json"         # json|text
-  secret: "change-me-32bytes-min"
+  secret: "change-me-32bytes-min"   # HMAC-Schluessel der Session-Cookies; >= 16 Bytes (32+ empfohlen)
   cookie_name: "gal_sess"
   title: "Meine Galerie"
   per_page: 24
   metrics_addr: "127.0.0.1:9099"
+  trust_proxy_headers: false        # nur true, wenn hinter vertrauenswuerdigem Reverse-Proxy (X-Forwarded-For)
 
 thumbnails:
   cache:
@@ -38,6 +39,8 @@ authentication:
     path: "/etc/gallery/htpasswd"
   ldap:
     addr: "ldap://127.0.0.1:389"
+    start_tls: true               # empfohlen: sonst werden Zugangsdaten im Klartext uebertragen
+    insecure_skip_verify: false   # true deaktiviert die TLS-Zertifikatspruefung (MITM-Risiko)
     user_dn_template: "cn=%s,ou=users,dc=example,dc=org"
     group_search:
       base_dn: "dc=example,dc=org"

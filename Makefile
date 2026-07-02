@@ -1,7 +1,7 @@
 ## --- Versionierung (ENV hat Vorrang, sonst Fallbacks) ---
-VERSION    ?= "1.0.2"
+VERSION    ?= "1.1.0"
 COMMIT     ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
-DATE       ?= "2025-08-27"
+DATE       ?= "2026-07-02"
 
 # ---- config ----
 BIN        := gallery

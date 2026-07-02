@@ -2,6 +2,7 @@
 package web
 
 import (
+	"fmt"
 	"io/fs"
 	"mime"
 	"net/http"
@@ -66,13 +67,15 @@ func listImages(root string) []Item {
 }
 
 // safeJoin verhindert Path-Traversal und erlaubt nur reguläre Dateien.
+// Die Eindämmung basiert auf filepath.Rel: der aufgelöste Pfad muss echt
+// unterhalb von root liegen (kein "..", kein Präfix-Trick wie root vs.
+// root-secret). root wird als absolut/clean vorausgesetzt.
 func safeJoin(root, rel string) (string, bool) {
-	rel = filepath.FromSlash(rel)
-	if strings.Contains(rel, "..") {
-		return "", false
-	}
-	full := filepath.Join(root, rel)
-	if !strings.HasPrefix(full, root) {
+	root = filepath.Clean(root)
+	full := filepath.Clean(filepath.Join(root, filepath.FromSlash(rel)))
+
+	rp, err := filepath.Rel(root, full)
+	if err != nil || rp == ".." || strings.HasPrefix(rp, ".."+string(os.PathSeparator)) {
 		return "", false
 	}
 	fi, err := os.Stat(full)
@@ -109,6 +112,11 @@ func serveFile(w http.ResponseWriter, r *http.Request, path string, ct string) {
 	var mod time.Time
 	if err == nil {
 		mod = fi.ModTime()
+		// Cache-Control + ETag für bedingte Requests (If-None-Match → 304).
+		// Kein "immutable": Originaldateien können sich am selben Pfad ändern,
+		// daher soll nach Ablauf der Frist über den ETag revalidiert werden.
+		w.Header().Set("Cache-Control", "public, max-age=604800")
+		w.Header().Set("Etag", fmt.Sprintf(`"%x-%x"`, fi.Size(), mod.UnixNano()))
 	}
 	http.ServeContent(w, r, filepath.Base(path), mod, f)
 }

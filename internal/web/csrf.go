@@ -3,6 +3,7 @@ package web
 
 import (
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/hex"
 	"net/http"
 	"time"
@@ -34,8 +35,8 @@ func (s *Server) verifyCSRF(r *http.Request, formToken string) bool {
 		return false
 	}
 	c, err := r.Cookie(csrfCookie)
-	if err != nil {
+	if err != nil || c.Value == "" {
 		return false
 	}
-	return c.Value == formToken
+	return subtle.ConstantTimeCompare([]byte(c.Value), []byte(formToken)) == 1
 }

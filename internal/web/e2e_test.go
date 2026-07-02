@@ -4,16 +4,26 @@ import (
 	"image"
 	"image/color"
 	"image/jpeg"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"bodsch.me/gallery/internal/config"
 	"bodsch.me/gallery/internal/thumbs"
 )
+
+// noRedirectClient liefert einen HTTP-Client, der Redirects NICHT folgt,
+// damit Tests den tatsächlichen Statuscode/Location prüfen können.
+func noRedirectClient() *http.Client {
+	return &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}}
+}
 
 /* --- minimaler albumStore für Tests --- */
 
@@ -22,7 +32,7 @@ type memStore struct{ list []config.Album }
 func (m memStore) Visible(user string, groups []string) []config.Album {
 	out := make([]config.Album, 0, len(m.list))
 	for _, a := range m.list {
-		if canSee(user, groups, a) {
+		if canList(user, groups, a) {
 			out = append(out, a)
 		}
 	}
@@ -166,17 +176,23 @@ func TestE2E_UnknownKey_404(t *testing.T) {
 func TestE2E_PathTraversal_404(t *testing.T) {
 	root := t.TempDir()
 	cache := t.TempDir()
+	writeJPEG(t, filepath.Join(root, "octoops", "a.jpg"), 32, 32)
 	albs := []config.Album{{Key: "OctoOps", Name: "OctoOps", Dir: "octoops", Public: true}}
 	ts := httptest.NewServer(e2eNewHandler(t, root, cache, albs))
 	defer ts.Close()
 
-	resp, err := http.Get(ts.URL + "/files/OctoOps/../../etc/passwd")
+	// Hinweis: Go normalisiert "../" client- und mux-seitig, sodass der Pfad
+	// den Handler gar nicht mit "../" erreicht. Entscheidend ist daher: es
+	// darf KEIN Inhalt außerhalb von root (z.B. /etc/passwd) ausgeliefert
+	// werden. safeJoin selbst wird zusätzlich im Unit-Test abgedeckt.
+	resp, err := noRedirectClient().Get(ts.URL + "/files/OctoOps/../../etc/passwd")
 	if err != nil {
 		t.Fatalf("GET traversal: %v", err)
 	}
+	body, _ := io.ReadAll(resp.Body)
 	resp.Body.Close()
-	if resp.StatusCode != http.StatusNotFound {
-		t.Fatalf("status = %d, want 404", resp.StatusCode)
+	if strings.Contains(string(body), "root:") || strings.Contains(string(body), ":/bin/") {
+		t.Fatalf("path traversal leaked file outside root (status=%d)", resp.StatusCode)
 	}
 }
 
@@ -192,8 +208,9 @@ func TestE2E_PrivateAlbum_Anon_Redirect_Then_OK(t *testing.T) {
 	ts := httptest.NewServer(e2eNewHandler(t, root, cache, albs))
 	defer ts.Close()
 
-	// anonym -> redirect auf login
-	resp, err := http.Get(ts.URL + "/album/priv")
+	// anonym -> redirect auf login (Client darf dem Redirect NICHT folgen,
+	// sonst sieht der Test die 200 der Login-Seite statt des 3xx).
+	resp, err := noRedirectClient().Get(ts.URL + "/album/priv")
 	if err != nil {
 		t.Fatalf("GET /album/priv: %v", err)
 	}
@@ -201,6 +218,9 @@ func TestE2E_PrivateAlbum_Anon_Redirect_Then_OK(t *testing.T) {
 	resp.Body.Close()
 	if resp.StatusCode < 300 || resp.StatusCode > 399 || loc == "" {
 		t.Fatalf("want redirect to login, got status=%d location=%q", resp.StatusCode, loc)
+	}
+	if !strings.Contains(loc, "/login") {
+		t.Fatalf("redirect should point to /login, got %q", loc)
 	}
 
 	// eingeloggt -> 200

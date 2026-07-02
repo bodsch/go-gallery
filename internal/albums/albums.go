@@ -39,31 +39,42 @@ func (m *memoryRepo) Get(key string) (Album, bool) {
 	return a, ok
 }
 
-// Sichtbarkeit/Zugriff einheitlich.
+// CanAccess entscheidet, ob ein Nutzer das Album ÖFFNEN darf.
+//
+// Wichtig: Public steuert NUR die Sichtbarkeit in der Übersicht (siehe CanList),
+// nicht den Zutritt. Sobald require_login, allow_users oder require_groups
+// gesetzt sind, ist ein passender Login erforderlich – auch bei public: true.
+//
 // Regeln:
-// 1) Public → true
-// 2) Kein Nutzer → false
-// 3) allow_users enthält Nutzer → true
+// 1) keine Beschränkung → nur wenn Public
+// 2) kein Nutzer → false
+// 3) allow_users enthält Nutzer → true (Vorrang)
 // 4) require_groups ∩ userGroups ≠ ∅ → true
-// 5) require_login ohne Gruppen → true
-// sonst false
-func CanSee(user string, userGroups []string, a Album) bool {
-	if a.Public {
-		return true
+// 5) nur require_login → true
+func CanAccess(user string, userGroups []string, a Album) bool {
+	restricted := a.RequireLogin || len(a.AllowUsers) > 0 || len(a.RequireGroups) > 0
+	if !restricted {
+		return a.Public
 	}
 	if user == "" {
 		return false
 	}
-	if len(a.AllowUsers) > 0 && containsCI(a.AllowUsers, user) {
+	if len(a.AllowUsers) > 0 {
+		return containsCI(a.AllowUsers, user)
+	}
+	if len(a.RequireGroups) > 0 {
+		return anyCI(userGroups, a.RequireGroups)
+	}
+	return true
+}
+
+// CanList entscheidet, ob das Album in der Übersicht erscheint: öffentliche
+// Alben immer, private nur bei Zugriffsrecht.
+func CanList(user string, userGroups []string, a Album) bool {
+	if a.Public {
 		return true
 	}
-	if len(a.RequireGroups) > 0 && anyCI(userGroups, a.RequireGroups) {
-		return true
-	}
-	if a.RequireLogin && len(a.RequireGroups) == 0 {
-		return true
-	}
-	return false
+	return CanAccess(user, userGroups, a)
 }
 
 // Hilfsfunktionen (case-insensitive)

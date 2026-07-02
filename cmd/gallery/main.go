@@ -135,6 +135,12 @@ func main() {
 		}
 	}
 	if cfg.Authentication.LDAP.Addr != "" && cfg.Authentication.LDAP.UserDNTemplate != "" {
+		if cfg.Authentication.LDAP.InsecureSkipVerify {
+			logMain.Warnf("ldap: insecure_skip_verify enabled — TLS certificates are NOT verified (MITM risk)")
+		}
+		if strings.HasPrefix(strings.ToLower(cfg.Authentication.LDAP.Addr), "ldap://") && !cfg.Authentication.LDAP.StartTLS {
+			logMain.Warnf("ldap: plaintext ldap:// without start_tls — credentials are sent unencrypted")
+		}
 		la := ldapauth.New(cfg.Authentication.LDAP)
 		la.SetDebug(strings.EqualFold(cfg.Server.LogLevel, "debug"))
 		auths = append(auths, web.Named("ldap", la))

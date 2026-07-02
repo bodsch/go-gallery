@@ -101,7 +101,6 @@ func NewServer(cfg config.Config, auth Authenticator, repo albumStore, thumbSvc 
 
 	// Templates + Helper
 	funcs := template.FuncMap{
-		"safe": func(s string) template.HTML { return template.HTML(s) },
 		"url": func(p string) string {
 			if p == "" || p[0] != '/' {
 				p = "/" + p
@@ -134,8 +133,15 @@ func NewServer(cfg config.Config, auth Authenticator, repo albumStore, thumbSvc 
 	s.mux.HandleFunc("/files/", s.handleFiles)
 	s.mux.HandleFunc("/healthz", s.handleHealthz)
 	s.mux.HandleFunc("/readyz", s.handleReadyz)
-	s.mux.HandleFunc("/debug/albums", s.debugAlbums)
-	s.mux.HandleFunc("/debug/render/", s.debugRender)
+	// Debug-Endpoints geben interne Details preis (absolute Pfade, beliebiges
+	// Template-Rendering) und werden daher nur bei log_level=debug registriert.
+	if strings.EqualFold(cfg.Server.LogLevel, "debug") {
+		s.mux.HandleFunc("/debug/albums", s.debugAlbums)
+		s.mux.HandleFunc("/debug/render/", s.debugRender)
+		if s.log != nil {
+			s.log.Warnf("debug endpoints enabled (/debug/albums, /debug/render/) — log_level=debug")
+		}
+	}
 
 	instance = s
 
@@ -227,10 +233,12 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 	user, groups := s.sess.CurrentUser(r)
 	all := s.alb.All()
 
-	// Filter nach Zugriffsrecht
+	// Filter nach Sichtbarkeit (Übersicht): öffentliche Alben immer, private
+	// nur bei Zugriffsrecht. Der eigentliche Zutritt wird in handleAlbum bzw.
+	// authorizeAlbumFile via canAccess geprüft.
 	vis := make([]config.Album, 0, len(all))
 	for _, al := range all {
-		if canSee(user, groups, al) {
+		if canList(user, groups, al) {
 			vis = append(vis, al)
 		}
 	}
@@ -311,7 +319,7 @@ func (s *Server) handleAlbum(w http.ResponseWriter, r *http.Request) {
 		s.log.Debugf(`auth: user=%q groups=%v album={key=%q public=%v require_login=%v require_groups=%v allow_users=%v}`,
 			user, groups, al.Key, al.Public, al.RequireLogin, al.RequireGroups, al.AllowUsers)
 	}
-	if !canSee(user, groups, al) {
+	if !canAccess(user, groups, al) {
 		if user == "" {
 			next := s.joinBase(r.URL.RequestURI())
 			s.redirect(w, r, "/login?next="+urlQueryEscape(next), http.StatusSeeOther)
@@ -410,12 +418,14 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		s.render(w, r, "login.html", map[string]any{
 			"Title":     "Anmelden",
 			"SiteTitle": s.cfg.Server.Title,
-			"Next":      r.URL.Query().Get("next"),
+			"Next":      safeRedirectTarget(r.URL.Query().Get("next")),
 			"CSRF":      csrf,
 		})
 		return
 
 	case http.MethodPost:
+		// Login-Body klein halten (DoS-Schutz gegen übergroße Formulare).
+		r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
 		if err := r.ParseForm(); err != nil {
 			http.Error(w, "bad request", http.StatusBadRequest)
 			return
@@ -435,7 +445,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 
 		username := strings.TrimSpace(r.Form.Get("username"))
 		password := r.Form.Get("password")
-		next := r.Form.Get("next")
+		next := safeRedirectTarget(r.Form.Get("next"))
 		if username == "" || password == "" {
 			metrics.RecordLogin("invalid")
 			s.render(w, r, "login.html", map[string]any{
@@ -449,7 +459,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		}
 
 		// Rate-Limit / Backoff nach Fehlschlägen
-		ip := clientIP(r)
+		ip := s.clientIP(r)
 		if wait := s.lim.Check(ip, username); wait > 0 {
 			metrics.RecordLogin("ratelimit")
 			w.Header().Set("Retry-After", strconv.Itoa(int(wait.Seconds())))
@@ -513,6 +523,9 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 // handleThumbs liefert Thumbnails aus dem zentralen Cache, erzeugt bei Bedarf.
 func (s *Server) handleThumbs(w http.ResponseWriter, r *http.Request) {
 	rel := strings.TrimPrefix(r.URL.Path, "/thumbs/")
+	if !s.authorizeAlbumFile(w, r, rel) {
+		return
+	}
 	rel = s.mapKeyToDir(rel)
 
 	full, ok := safeJoin(s.cfg.Server.Root, rel)
@@ -531,8 +544,9 @@ func (s *Server) handleThumbs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.log != nil {
-		if ww.status == http.StatusOK {
-			s.log.Infof(`thumb served src=%q`, full)
+		// 304 (bedingter Request) ist ein normaler Erfolgsfall, kein Fehler.
+		if ww.status == http.StatusOK || ww.status == http.StatusNotModified {
+			s.log.Infof(`thumb served src=%q status=%d`, full, ww.status)
 		} else {
 			s.log.Errorf(`thumb not served src=%q status=%d`, full, ww.status)
 		}
@@ -542,6 +556,9 @@ func (s *Server) handleThumbs(w http.ResponseWriter, r *http.Request) {
 // handleFiles liefert Originaldateien mit korrekt gesetztem MIME-Type.
 func (s *Server) handleFiles(w http.ResponseWriter, r *http.Request) {
 	rel := strings.TrimPrefix(r.URL.Path, "/files/")
+	if !s.authorizeAlbumFile(w, r, rel) {
+		return
+	}
 	rel = s.mapKeyToDir(rel)
 
 	full, ok := safeJoin(s.cfg.Server.Root, rel)
@@ -555,12 +572,41 @@ func (s *Server) handleFiles(w http.ResponseWriter, r *http.Request) {
 	ww := &rwc{ResponseWriter: w}
 	serveFile(ww, r, full, "")
 	if s.log != nil {
-		if ww.status == http.StatusOK {
-			s.log.Infof(`file served path=%q`, full)
+		// 304 (bedingter Request) ist ein normaler Erfolgsfall, kein Fehler.
+		if ww.status == http.StatusOK || ww.status == http.StatusNotModified {
+			s.log.Infof(`file served path=%q status=%d`, full, ww.status)
 		} else {
 			s.log.Errorf(`file not served path=%q status=%d`, full, ww.status)
 		}
 	}
+}
+
+// authorizeAlbumFile setzt die Album-Zugriffskontrolle für /files/ und /thumbs/
+// durch. Der erste Pfad-Segment-Key adressiert das Album; existiert es nicht
+// oder darf der Anfragende es nicht sehen, wird 404 gesendet (Existenz privater
+// Alben wird nicht preisgegeben) und false zurückgegeben.
+//
+// Ohne diese Prüfung wären Originaldateien/Thumbnails privater Alben anonym
+// direkt abrufbar (die canAccess-Prüfung greift sonst nur auf den HTML-Seiten).
+func (s *Server) authorizeAlbumFile(w http.ResponseWriter, r *http.Request, rel string) bool {
+	key := firstSegment(rel)
+	al, ok := s.alb.Get(key)
+	if !ok {
+		if s.log != nil && s.log.Enabled(logx.Debug) {
+			s.log.Debugf(`file access denied: unknown album key=%q`, key)
+		}
+		http.NotFound(w, r)
+		return false
+	}
+	user, groups := s.sess.CurrentUser(r)
+	if !canAccess(user, groups, al) {
+		if s.log != nil {
+			s.log.Warnf(`file access denied user=%q key=%q public=%v require_login=%v`, user, key, al.Public, al.RequireLogin)
+		}
+		http.NotFound(w, r)
+		return false
+	}
+	return true
 }
 
 // mapKeyToDir wandelt URLs der Form "KEY/rest" in "DIR/rest" um.
@@ -656,28 +702,45 @@ func (s *Server) render(w http.ResponseWriter, r *http.Request, name string, dat
 	}
 }
 
-// canSee prüft die Album-Sichtbarkeit abhängig von Nutzer/Gruppe/Whitelist.
-func canSee(user string, groups []string, al config.Album) bool {
-	if al.Public {
-		return true
+// canAccess entscheidet, ob ein Nutzer ein Album ÖFFNEN und dessen Bilder sehen
+// darf.
+//
+// Wichtig: al.Public steuert NUR die Sichtbarkeit in der Übersicht (siehe
+// canList), NICHT den Zugriff. Sobald require_login, allow_users oder
+// require_groups gesetzt sind, ist ein passender Login erforderlich – auch bei
+// public: true. So kann ein Album in der Übersicht erscheinen, sich aber erst
+// nach Login öffnen lassen.
+func canAccess(user string, groups []string, al config.Album) bool {
+	restricted := al.RequireLogin || len(al.AllowUsers) > 0 || len(al.RequireGroups) > 0
+	if !restricted {
+		// keine Beschränkung: öffentliche Alben sind frei zugänglich,
+		// nicht-öffentliche ohne jede Regel bleiben gesperrt.
+		return al.Public
 	}
-	// nicht öffentlich → nur mit Login
+	// Ab hier gilt eine Zugriffsbeschränkung → Login nötig.
 	if user == "" {
 		return false
 	}
-	// Whitelist hat Vorrang: ist sie gesetzt, nur explizit erlaubte Nutzer
+	// Whitelist hat Vorrang: ist sie gesetzt, nur explizit erlaubte Nutzer.
 	if len(al.AllowUsers) > 0 {
 		return contains(al.AllowUsers, user)
 	}
-	// Gruppenanforderung: ist sie gesetzt, muss Schnittmenge bestehen
+	// Gruppenanforderung: ist sie gesetzt, muss Schnittmenge bestehen.
 	if len(al.RequireGroups) > 0 {
 		return intersects(groups, al.RequireGroups)
 	}
-	// sonst nur Login notwendig
-	if al.RequireLogin {
+	// sonst nur Login notwendig.
+	return true
+}
+
+// canList entscheidet, ob ein Album in der Übersicht erscheint. Öffentliche
+// Alben werden immer gelistet (auch wenn der Zugriff einen Login erfordert),
+// private Alben nur, wenn der Nutzer sie ohnehin öffnen darf.
+func canList(user string, groups []string, al config.Album) bool {
+	if al.Public {
 		return true
 	}
-	return false
+	return canAccess(user, groups, al)
 }
 
 // contains testet Mitgliedschaft in einer Slice.
@@ -794,17 +857,38 @@ func (l *rateLimiter) Reset(ip, user string) {
 	l.mu.Unlock()
 }
 
-// clientIP extrahiert die Client-IP (X-Forwarded-For, sonst RemoteAddr).
-func clientIP(r *http.Request) string {
-	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-		if i := strings.IndexByte(xff, ','); i >= 0 {
-			return strings.TrimSpace(xff[:i])
+// clientIP extrahiert die Client-IP. X-Forwarded-For wird NUR ausgewertet, wenn
+// server.trust_proxy_headers gesetzt ist. Andernfalls ist der Header beliebig
+// fälschbar und würde das Login-Rate-Limit aushebeln (jeder Fake-Wert = eigener
+// Bucket). Ohne Trust wird die echte RemoteAddr verwendet.
+func (s *Server) clientIP(r *http.Request) string {
+	if s.cfg.Server.TrustProxyHeaders {
+		if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
+			if i := strings.IndexByte(xff, ','); i >= 0 {
+				return strings.TrimSpace(xff[:i])
+			}
+			return strings.TrimSpace(xff)
 		}
-		return strings.TrimSpace(xff)
 	}
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
 		return r.RemoteAddr
 	}
 	return host
+}
+
+// safeRedirectTarget lässt nur lokale Pfade als Redirect-Ziel zu und verhindert
+// Open-Redirects: leere/relative Werte, protokoll-relative URLs ("//host"),
+// den Backslash-Trick ("/\\host") sowie Header-Injection werden zu "/".
+func safeRedirectTarget(next string) string {
+	if next == "" || next[0] != '/' {
+		return "/"
+	}
+	if len(next) > 1 && (next[1] == '/' || next[1] == '\\') {
+		return "/"
+	}
+	if strings.ContainsAny(next, "\r\n") {
+		return "/"
+	}
+	return next
 }

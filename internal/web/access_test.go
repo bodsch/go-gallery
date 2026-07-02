@@ -9,9 +9,9 @@ import (
 	"bodsch.me/gallery/internal/config"
 )
 
-// --- canSee Matrix ---
+// --- canAccess Matrix ---
 
-func TestCanSee_Matrix(t *testing.T) {
+func TestCanAccess_Matrix(t *testing.T) {
 	al := func(a config.Album) config.Album { return a }
 
 	cases := []struct {
@@ -29,12 +29,30 @@ func TestCanSee_Matrix(t *testing.T) {
 		{"allow_users hit", al(config.Album{AllowUsers: []string{"alice"}}), "alice", nil, true},
 		{"allow_users miss", al(config.Album{AllowUsers: []string{"alice"}}), "bob", []string{"admins"}, false},
 		{"allow_users overrides groups", al(config.Album{AllowUsers: []string{"alice"}, RequireGroups: []string{"admins"}}), "alice", nil, true},
+		// public + Beschränkung: NICHT frei zugänglich (public steuert nur die Übersicht)
+		{"public+require_login anon", al(config.Album{Public: true, RequireLogin: true}), "", nil, false},
+		{"public+require_login user", al(config.Album{Public: true, RequireLogin: true}), "alice", nil, true},
+		{"public+allow_users miss", al(config.Album{Public: true, RequireLogin: true, AllowUsers: []string{"bodsch"}}), "eve", nil, false},
+		{"public+allow_users hit", al(config.Album{Public: true, RequireLogin: true, AllowUsers: []string{"bodsch"}}), "bodsch", nil, true},
 	}
 
 	for _, tc := range cases {
-		if got := canSee(tc.user, tc.groups, tc.album); got != tc.want {
+		if got := canAccess(tc.user, tc.groups, tc.album); got != tc.want {
 			t.Fatalf("%s: got %v want %v", tc.name, got, tc.want)
 		}
+	}
+}
+
+// --- canList: Sichtbarkeit in der Übersicht ---
+
+func TestCanList_PublicWithLogin_VisibleButGated(t *testing.T) {
+	// public + require_login: in der Übersicht sichtbar, aber Zugriff erst nach Login.
+	al := config.Album{Public: true, RequireLogin: true, AllowUsers: []string{"bodsch"}}
+	if !canList("", nil, al) {
+		t.Fatalf("public album should be listed for anonymous users")
+	}
+	if canAccess("", nil, al) {
+		t.Fatalf("public+require_login album must NOT be accessible anonymously")
 	}
 }
 

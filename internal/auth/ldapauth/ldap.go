@@ -25,6 +25,17 @@ func (l *LDAPAuth) SetDebug(on bool) { l.dbg = on }
 func (l *LDAPAuth) Authenticate(username, password string) (string, []string, error) {
 	log := logx.Module("ldap")
 
+	// Defense-in-depth: Der Username wird via fmt.Sprintf in das UserDNTemplate
+	// (einen DN) eingesetzt. DN-Metazeichen könnten den DN manipulieren
+	// (LDAP-DN-Injection) — anders als die Filter, die mit ldap.EscapeFilter
+	// abgesichert sind. Auffällige Namen werden als "kein Treffer" behandelt.
+	if !validLoginName(username) {
+		if l.dbg {
+			log.Debugf("reject username with invalid characters user=%q", username)
+		}
+		return "", nil, nil
+	}
+
 	d := &net.Dialer{Timeout: 5 * time.Second}
 	conn, err := ldap.DialURL(l.cfg.Addr, ldap.DialWithDialer(d))
 	if err != nil {
@@ -145,6 +156,25 @@ func (l *LDAPAuth) Authenticate(username, password string) (string, []string, er
 
 	groups = uniq(groups)
 	return username, groups, nil
+}
+
+// validLoginName weist Login-Namen mit DN-/Filter-Metazeichen oder
+// Steuerzeichen ab und verhindert so LDAP-Injection über den Username.
+// Zulässig bleiben u.a. Buchstaben, Ziffern, Leerzeichen, '.', '_', '-', '@'.
+func validLoginName(s string) bool {
+	if s == "" || len(s) > 256 {
+		return false
+	}
+	// DN-Sonderzeichen (RFC 4514) und Filter-Metazeichen (RFC 4515).
+	if strings.ContainsAny(s, `,+"\<>;=*()/`) {
+		return false
+	}
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f { // Steuerzeichen inkl. NUL/CR/LF
+			return false
+		}
+	}
+	return true
 }
 
 func expandFilter(tpl, username, userDN string) string {

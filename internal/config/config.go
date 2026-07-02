@@ -44,6 +44,12 @@ type Server struct {
 	MetricsAddr string `yaml:"metrics_addr"` // z.B. "127.0.0.1:9099"; leer = deaktiviert
 	BasePath    string `yaml:"base_path"`    // "/gallery" oder ""
 
+	// TrustProxyHeaders erlaubt das Auswerten von X-Forwarded-For zur
+	// Client-IP-Ermittlung (Rate-Limit). Nur aktivieren, wenn der Dienst
+	// hinter einem vertrauenswürdigen Reverse-Proxy läuft, der den Header
+	// selbst setzt/überschreibt. Standard: false (Header ist sonst fälschbar).
+	TrustProxyHeaders bool `yaml:"trust_proxy_headers"`
+
 	// Historisch; wird von ResolveThumbCacheDir() übersteuert. Beibehalten für Backward-Compat.
 	ThumbCacheDir string `yaml:"thumb_cache_dir"`
 }
@@ -181,6 +187,11 @@ func (c *Config) Validate() error {
 	}
 	if c.Server.Secret == "" {
 		return errors.New("server.secret required")
+	}
+	// Das Secret ist der HMAC-Schlüssel der Session-Cookies. Ein zu kurzer
+	// Wert schwächt die Signatur erheblich.
+	if len(c.Server.Secret) < 16 {
+		return errors.New("server.secret too short: at least 16 bytes required (32+ recommended)")
 	}
 
 	seen := map[string]struct{}{}
