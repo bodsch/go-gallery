@@ -33,9 +33,16 @@ type Config struct {
 
 // Server enthält globale Servereinstellungen.
 type Server struct {
-	Addr        string `yaml:"addr"`         // HTTP Listen-Adresse, z.B. ":8080"
-	Root        string `yaml:"root"`         // Absoluter Bilder-Root
-	Secret      string `yaml:"secret"`       // HMAC-Secret für Session-Cookie
+	Addr string `yaml:"addr"` // HTTP Listen-Adresse, z.B. ":8080"
+	Root string `yaml:"root"` // Absoluter Bilder-Root
+
+	// Secret ist der HMAC-Schlüssel der Session-Cookies. Der Wert kann inline
+	// hier stehen oder – bevorzugt – extern via SecretFile bzw. den Env-Variablen
+	// GALLERY_SECRET / GALLERY_SECRET_FILE bereitgestellt werden (siehe
+	// resolveSecrets für die Auflösungsreihenfolge).
+	Secret     string `yaml:"secret"`      // HMAC-Secret (Klartext, optional)
+	SecretFile string `yaml:"secret_file"` // Pfad zu einer Datei mit dem Secret
+
 	CookieName  string `yaml:"cookie_name"`  // Name des Session-Cookies
 	Title       string `yaml:"title"`        // Seitentitel
 	LogLevel    string `yaml:"log_level"`    // "info" | "debug" | "warn" | "error"
@@ -73,8 +80,12 @@ type LDAP struct {
 	GroupsAttr         string          `yaml:"groups_attr"`          // optional, aktuell nicht verwendet
 	GroupSearch        LDAPGroupSearch `yaml:"group_search"`         // Gruppenauflösung
 	BindDN             string          `yaml:"bind_dn"`              // optionaler Service-Bind
-	BindPassword       string          `yaml:"bind_password"`        // Passwort zum Service-Bind
+	BindPassword       string          `yaml:"bind_password"`        // Passwort zum Service-Bind (Klartext, optional)
+	BindPasswordFile   string          `yaml:"bind_password_file"`   // Pfad zu einer Datei mit dem Bind-Passwort
 
+	// Das Bind-Passwort kann auch über die Env-Variablen
+	// GALLERY_LDAP_BIND_PASSWORD / GALLERY_LDAP_BIND_PASSWORD_FILE gesetzt
+	// werden (siehe resolveSecrets für die Auflösungsreihenfolge).
 	// Weitere Felder können bei Bedarf ergänzt werden, s. TODO im Code.
 }
 
@@ -129,7 +140,11 @@ type Session struct {
 	MaxAge      string `yaml:"max_age"`      // "24h"
 	IdleTimeout string `yaml:"idle_timeout"` // "30m"
 	RenewBefore string `yaml:"renew_before"` // "5m"
-	RollingIdle bool   `yaml:"rolling_idle"` // true = Idle bei jedem Request verlängern
+
+	// RollingIdle verlängert das Idle-Timeout bei jedem Request. Der Zeiger
+	// unterscheidet "nicht gesetzt" (nil → Default true) von einem expliziten
+	// "rolling_idle: false". Zugriff erfolgt über SessionRolling().
+	RollingIdle *bool `yaml:"rolling_idle"`
 }
 
 /* -------------------------------------------------------------------------- */
@@ -147,7 +162,101 @@ func Load(path string) (Config, error) {
 		return cfg, fmt.Errorf("yaml decode: %w", err)
 	}
 	cfg.normalize()
+	// Secrets werden nach dem Decode aufgelöst, damit ein SIGHUP-Reload eine
+	// rotierte Secret-Datei erneut einliest.
+	if err := cfg.resolveSecrets(); err != nil {
+		return cfg, err
+	}
 	return cfg, nil
+}
+
+// Environment variable names for externalized secrets. Values provided via the
+// environment take precedence over inline YAML fields; see resolveSecrets.
+const (
+	envSecret               = "GALLERY_SECRET"
+	envSecretFile           = "GALLERY_SECRET_FILE"
+	envLDAPBindPassword     = "GALLERY_LDAP_BIND_PASSWORD"
+	envLDAPBindPasswordFile = "GALLERY_LDAP_BIND_PASSWORD_FILE"
+)
+
+// resolveSecrets externalizes sensitive values so they need not be stored in the
+// YAML file. For each secret the resolution order (highest precedence first) is:
+//
+//  1. <ENV>_FILE  – read the secret from the file named by the env var
+//  2. <ENV>       – use the env var value verbatim
+//  3. *_file      – read the secret from the file named in the YAML config
+//  4. inline YAML – the plaintext value (kept for backward compatibility)
+//
+// An explicitly configured file or env source that cannot be read is a hard
+// error; the resolver never silently falls back to a weaker source. Empty env
+// values are treated as "not set".
+//
+// Returns an error if a referenced secret file cannot be read.
+func (c *Config) resolveSecrets() error {
+	secret, err := resolveSecretValue(
+		"server.secret", c.Server.Secret, c.Server.SecretFile, envSecret, envSecretFile)
+	if err != nil {
+		return err
+	}
+	c.Server.Secret = secret
+
+	bindPw, err := resolveSecretValue(
+		"authentication.ldap.bind_password", c.Authentication.LDAP.BindPassword,
+		c.Authentication.LDAP.BindPasswordFile, envLDAPBindPassword, envLDAPBindPasswordFile)
+	if err != nil {
+		return err
+	}
+	c.Authentication.LDAP.BindPassword = bindPw
+	return nil
+}
+
+// resolveSecretValue applies the precedence chain documented in resolveSecrets
+// to a single secret.
+//
+// Parameters:
+//   - name:    field name used in error messages (e.g. "server.secret").
+//   - inline:  plaintext value from the YAML file (may be empty).
+//   - fileRef: path from the YAML *_file field (may be empty).
+//   - envName: name of the env var holding the value verbatim.
+//   - envFile: name of the env var holding a path to the value.
+//
+// Returns the resolved secret (possibly empty; required-ness is enforced by
+// Validate) or an error if a referenced file cannot be read.
+func resolveSecretValue(name, inline, fileRef, envName, envFile string) (string, error) {
+	if p := strings.TrimSpace(os.Getenv(envFile)); p != "" {
+		v, err := readSecretFile(p)
+		if err != nil {
+			return "", fmt.Errorf("%s: read %s=%q: %w", name, envFile, p, err)
+		}
+		return v, nil
+	}
+	if v := os.Getenv(envName); v != "" {
+		return v, nil
+	}
+	if p := strings.TrimSpace(fileRef); p != "" {
+		v, err := readSecretFile(p)
+		if err != nil {
+			return "", fmt.Errorf("%s: read secret file %q: %w", name, p, err)
+		}
+		return v, nil
+	}
+	return inline, nil
+}
+
+// readSecretFile reads a secret from disk and strips a single trailing newline
+// (as produced by most editors and `echo`), preserving any other whitespace
+// that may be significant to the secret.
+//
+// Parameters:
+//   - path: absolute or relative path to the secret file.
+//
+// Returns the file contents without a trailing CR/LF, or an error.
+func readSecretFile(path string) (string, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimRight(string(b), "\r\n"), nil
 }
 
 // Validate prüft Pflichtfelder, setzt weitere Defaults und normalisiert Pfade.
@@ -165,14 +274,32 @@ func (c *Config) Validate() error {
 	if c.Server.LogLevel == "" {
 		c.Server.LogLevel = "info"
 	}
+	switch c.Server.LogLevel {
+	case "debug", "info", "warn", "error":
+	default:
+		return fmt.Errorf("server.log_level %q invalid (allowed: debug|info|warn|error)", c.Server.LogLevel)
+	}
 	if c.Server.LogFormat == "" {
 		c.Server.LogFormat = "text"
+	}
+	switch c.Server.LogFormat {
+	case "text", "json":
+	default:
+		return fmt.Errorf("server.log_format %q invalid (allowed: text|json)", c.Server.LogFormat)
 	}
 	if c.Server.PerPage <= 0 {
 		c.Server.PerPage = 24
 	}
 	if c.Server.PerPage > 200 {
 		c.Server.PerPage = 200
+	}
+
+	// Zeit- und Größenangaben sind Strings mit eigenem Parser. Ein Tippfehler
+	// (z.B. ttl: "12x") würde sonst still zu 0 ("aus"/"unbegrenzt") aufgelöst.
+	// Hier werden sie einmal streng geprüft, damit fehlerhafte Werte – auch beim
+	// SIGHUP-Reload – hart abgelehnt statt stillschweigend akzeptiert werden.
+	if err := c.validateDurationsAndSizes(); err != nil {
+		return err
 	}
 
 	if c.Server.Root == "" {
@@ -203,9 +330,82 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("albums[%d]: duplicate key %q", i, al.Key)
 		}
 		seen[al.Key] = struct{}{}
+		// dir ist relativ zu server.root und wird zur Laufzeit via
+		// filepath.Join(root, dir) aufgelöst. Absolute Pfade oder ".."-Segmente
+		// würden aus dem Bilder-Root ausbrechen (Path-Traversal) und müssen daher
+		// abgelehnt werden.
+		if err := validateAlbumDir(c.Server.Root, al.Dir); err != nil {
+			return fmt.Errorf("albums[%d]: %w", i, err)
+		}
 		for j := range al.RequireGroups {
 			c.Albums[i].RequireGroups[j] = strings.TrimSpace(al.RequireGroups[j])
 		}
+	}
+	return nil
+}
+
+// validateDurationsAndSizes prüft alle String-basierten Zeit- und Größenfelder
+// mit demselben Parser, den auch die jeweiligen Getter verwenden. Leere Werte
+// sind zulässig (bedeuten "aus"/Default); nur nicht-leere, unparsbare Werte
+// führen zu einem Fehler.
+func (c *Config) validateDurationsAndSizes() error {
+	// human=true erlaubt zusätzlich die Suffixe 'd' und 'w' (parseHumanDuration).
+	durations := []struct {
+		name  string
+		val   string
+		human bool
+	}{
+		{"thumbnails.cache.ttl", c.Thumbs.Cache.TTL, true},
+		{"thumbnails.janitor_interval", c.Thumbs.JanitorInterval, false},
+		{"thumbnails.prewarm.delay", c.Thumbs.Prewarm.Delay, false},
+		{"session.max_age", c.Session.MaxAge, true},
+		{"session.idle_timeout", c.Session.IdleTimeout, true},
+		{"session.renew_before", c.Session.RenewBefore, true},
+		{"authentication.ldap.timeout", c.Authentication.LDAP.Timeout, false},
+	}
+	for _, d := range durations {
+		if strings.TrimSpace(d.val) == "" {
+			continue
+		}
+		var err error
+		if d.human {
+			_, err = parseHumanDuration(d.val)
+		} else {
+			_, err = time.ParseDuration(d.val)
+		}
+		if err != nil {
+			return fmt.Errorf("%s: invalid duration %q: %w", d.name, d.val, err)
+		}
+	}
+
+	if s := strings.TrimSpace(c.Thumbs.Cache.MaxSize); s != "" {
+		if _, err := parseByteSize(s); err != nil {
+			return fmt.Errorf("thumbnails.cache.max_size: invalid size %q: %w", s, err)
+		}
+	}
+	return nil
+}
+
+// validateAlbumDir stellt sicher, dass dir relativ ist und der aufgelöste Pfad
+// unterhalb von root bleibt. root wird als bereits absolut vorausgesetzt.
+//
+// Parameters:
+//   - root: absoluter Bilder-Root (server.root).
+//   - dir:  album-relativer Verzeichnisname aus der Konfiguration.
+//
+// Returns:
+//   - error, falls dir absolut ist oder aus root ausbricht; sonst nil.
+func validateAlbumDir(root, dir string) error {
+	if filepath.IsAbs(dir) {
+		return fmt.Errorf("dir %q must be relative to server.root", dir)
+	}
+	full := filepath.Join(root, dir)
+	rel, err := filepath.Rel(root, full)
+	if err != nil {
+		return fmt.Errorf("dir %q could not be resolved against server.root: %w", dir, err)
+	}
+	if rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return fmt.Errorf("dir %q escapes server.root", dir)
 	}
 	return nil
 }
@@ -215,25 +415,22 @@ func (c *Config) normalize() {
 	if strings.TrimSpace(c.Thumbs.JanitorInterval) == "" {
 		c.Thumbs.JanitorInterval = "15m"
 	}
-	if !fieldSet(c.Session.RollingIdle) {
-		c.Session.RollingIdle = true
-	}
-	// Aliase zusammenführen
-	if !c.Authentication.LDAP.StartTLS && c.Authentication.LDAP.StartTLSAlt {
+
+	// Log-Optionen case-insensitiv normalisieren, damit "INFO"/"JSON" akzeptiert
+	// werden und die spätere Whitelist-Prüfung deterministisch arbeitet.
+	c.Server.LogLevel = strings.ToLower(strings.TrimSpace(c.Server.LogLevel))
+	c.Server.LogFormat = strings.ToLower(strings.TrimSpace(c.Server.LogFormat))
+
+	// Alias-Optionen zusammenführen: Ein gesetzter Alias aktiviert die
+	// kanonische Option, überschreibt eine bereits gesetzte aber nie.
+	if c.Authentication.LDAP.StartTLSAlt {
 		c.Authentication.LDAP.StartTLS = true
 	}
-	if !c.Authentication.LDAP.InsecureSkipVerify && c.Authentication.LDAP.SkipVerifyAlt {
+	if c.Authentication.LDAP.SkipVerifyAlt {
 		c.Authentication.LDAP.InsecureSkipVerify = true
 	}
 	if strings.TrimSpace(c.Authentication.LDAP.Timeout) == "" {
 		c.Authentication.LDAP.Timeout = "5s"
-	}
-	// Duplizierte Alias-Zusammenführung beibehalten (Backwards-sicher)
-	if !c.Authentication.LDAP.StartTLS && c.Authentication.LDAP.StartTLSAlt {
-		c.Authentication.LDAP.StartTLS = true
-	}
-	if !c.Authentication.LDAP.InsecureSkipVerify && c.Authentication.LDAP.SkipVerifyAlt {
-		c.Authentication.LDAP.InsecureSkipVerify = true
 	}
 
 	bp := strings.TrimSpace(c.Server.BasePath)
@@ -245,9 +442,6 @@ func (c *Config) normalize() {
 	}
 	c.Server.BasePath = strings.TrimRight(bp, "/")
 }
-
-// fieldSet existiert für semantische Klarheit (bool-Defaults).
-func fieldSet(b bool) bool { return b }
 
 // ResolveThumbCacheDir bestimmt das effektive Cache-Verzeichnis.
 // Reihenfolge: thumbnails.cache.dir → $XDG_CACHE_HOME/gallery/thumbs → ~/.cache/gallery/thumbs → $TMP/gallery/thumbs.
@@ -329,8 +523,14 @@ func (c *Config) SessionRenew() time.Duration {
 	return 0
 }
 
-// SessionRolling gibt session.rolling_idle zurück.
-func (c *Config) SessionRolling() bool { return c.Session.RollingIdle }
+// SessionRolling gibt session.rolling_idle zurück. Ist die Option nicht
+// gesetzt (nil), gilt der Default true.
+func (c *Config) SessionRolling() bool {
+	if c.Session.RollingIdle == nil {
+		return true
+	}
+	return *c.Session.RollingIdle
+}
 
 /* --------------------------------- Parser --------------------------------- */
 

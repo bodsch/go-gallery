@@ -1,27 +1,32 @@
 ---
 server:
   addr: ":8080"
-  root: "/usr/share/wallpapers"            # absolute Pfad zu deinem Bilder-Root
-  log_level: "debug"              # info | debug
-  log_format: json     # oder text
-  reload: true
-  secret: "change-me-32bytes-min" # HMAC-Secret für Session-Cookie
+  root: "/usr/share/wallpapers"            # absoluter Pfad zu deinem Bilder-Root
+  log_level: "debug"              # debug | info | warn | error
+  log_format: "json"              # json | text
+  secret: "change-me-32bytes-min" # HMAC-Secret für Session-Cookie; >= 16 Bytes (32+ empfohlen)
+  # Secret extern bereitstellen (empfohlen) statt inline:
+  #   secret_file: "/run/secrets/gallery_secret"
+  # oder via Umgebung: GALLERY_SECRET bzw. GALLERY_SECRET_FILE
+  # Reihenfolge: GALLERY_SECRET_FILE > GALLERY_SECRET > secret_file > secret
   cookie_name: "gal_sess"
   title: "Meine Galerie"
-  per_page: 20
-  metrics_addr: "127.0.0.0:9099"   # Prometheus unter /metrics
+  per_page: 20                     # 1..200
+  metrics_addr: "127.0.0.1:9099"   # Prometheus unter /metrics; leer = deaktiviert
+  base_path: ""                    # z. B. "/gallery", wenn unter Unterpfad betrieben
+  trust_proxy_headers: false       # X-Forwarded-For auswerten (nur hinter vertrauenswürdigem Proxy)
   # thumb_cache_dir: /tmp/gallery
 
 thumbnails:
   cache:
     dir: "/var/cache/gallery/thumbs"
-    ttl: "12h"
-    max_size: "10MiB"
+    ttl: "12h"                     # 30d | 720h | "" = aus
+    max_size: "10MiB"              # 10GiB | 500MB | 0 = unbegrenzt
   janitor_interval: "15m"
   prewarm:
     enabled: true
     per_album: 24
-    total: 0
+    total: 0                       # 0 = kein globales Limit
     recursive: true
     delay: "10s"
 
@@ -29,21 +34,25 @@ session:
   max_age: "12h"
   idle_timeout: "45m"
   renew_before: "10m"
-  rolling_idle: true
+  rolling_idle: true               # Standard: true; für festes Idle-Fenster explizit false
 
 authentication:
   htpasswd:
     path: /path/to/htpasswd
   ldap:
     addr: "ldap://127.0.0.1:389"    # glauth kompatibel
-    starttls: false
-    insecure_skip_verify: false
+    start_tls: false                # empfohlen: true, sonst Zugangsdaten im Klartext
+    insecure_skip_verify: false     # true deaktiviert TLS-Zertifikatsprüfung (MITM-Risiko)
     user_dn_template: "uid=%s,ou=people,dc=example,dc=org"
     groups_attr: ""                  # optional, z.B. "memberOf"
     group_search:
       base_dn: "ou=groups,dc=example,dc=org"
       filter_tpl: "(&(objectClass=posixGroup)(|(memberUid=%s)(uniqueMember=cn=%s,ou=groups,dc=example,dc=org)))"
       name_attr: "ou"
+    # optionaler Service-Bind; Passwort extern bereitstellbar:
+    #   bind_dn: "cn=service,dc=example,dc=org"
+    #   bind_password_file: "/run/secrets/gallery_ldap_bind"
+    # oder via Umgebung: GALLERY_LDAP_BIND_PASSWORD bzw. GALLERY_LDAP_BIND_PASSWORD_FILE
     # # posix groups
     # group_search:
     #   base_dn: "ou=groups,dc=matrix,dc=lan"
@@ -68,7 +77,7 @@ authentication:
 albums:
   - key: "urlaub24"
     name: "Urlaub 2024"
-    dir: "urlaub2024"
+    dir: "urlaub2024"               # relativ zu server.root; kein "../"-Ausbruch
     public: true
 
   - key: "familie"
@@ -81,4 +90,5 @@ albums:
     name: "Intern"
     dir: "intern"
     public: false
-    require_groups: ["admins","family"]
+    require_groups: ["admins", "family"]
+    allow_users: ["alice"]          # Whitelist einzelner User (Vorrang vor Gruppen)
