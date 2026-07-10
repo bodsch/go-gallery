@@ -6,12 +6,14 @@ gallery
 
 Usage:
   gallery -config config.yaml
+  gallery -config config.yaml -config-check
   gallery -version
   gallery -config-dump
   gallery -help
 
 Flags:
   -config         Pfad zur YAML-Konfiguration (default "config.yaml")
+  -config-check   Konfiguration laden und validieren, dann beenden (Exit 0 = ok)
   -version        Version ausgeben und beenden
   -config-dump    vollständige Beispiel-Konfiguration auf stdout
   -help           Kurzhilfe anzeigen
@@ -93,6 +95,15 @@ ungültige Zeit-/Größenangaben (z. B. `ttl: "12x"`), unbekannte `log_level`/
 `log_format` sowie aus `server.root` ausbrechende Album-Pfade (`../…`) führen zu
 einem harten Fehler. Ein `SIGHUP` lädt die Datei erneut und validiert sie; bei
 Fehlern bleibt die laufende Konfiguration unverändert.
+
+Die Prüfung lässt sich ohne Serverstart separat ausführen — geeignet für CI oder
+als Vorabprüfung vor einem Reload:
+
+```bash
+gallery -config config.yaml -config-check
+# config OK: config.yaml            (Exit 0)
+# config check failed (…): …        (Exit 1)
+```
 
 ### server
 

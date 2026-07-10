@@ -7,4 +7,8 @@
 // Flags:
 //
 //	-config string   Pfad zur YAML-Konfiguration (default "config.yaml")
+//	-config-check    Konfiguration laden und validieren, dann beenden (Exit 0 = ok)
+//	-config-dump     vollständige Beispiel-Konfiguration auf stdout ausgeben
+//	-version         Programmversion ausgeben und beenden
+//	-help            Kurzhilfe anzeigen und beenden
 package main

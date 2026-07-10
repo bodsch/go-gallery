@@ -30,10 +30,11 @@ var (
 )
 
 var (
-	flConfig     = flag.String("config", "config.yaml", "Pfad zur YAML-Konfiguration")
-	flVersion    = flag.Bool("version", false, "Programmversion ausgeben und beenden")
-	flHelp       = flag.Bool("help", false, "Kurzhilfe anzeigen und beenden")
-	flConfigDump = flag.Bool("config-dump", false, "Beispiel-Konfig auf stdout ausgeben und beenden")
+	flConfig      = flag.String("config", "config.yaml", "Pfad zur YAML-Konfiguration")
+	flVersion     = flag.Bool("version", false, "Programmversion ausgeben und beenden")
+	flHelp        = flag.Bool("help", false, "Kurzhilfe anzeigen und beenden")
+	flConfigDump  = flag.Bool("config-dump", false, "Beispiel-Konfig auf stdout ausgeben und beenden")
+	flConfigCheck = flag.Bool("config-check", false, "Konfiguration laden und validieren, dann beenden (Exit 0 = ok)")
 	// vorhandenes -config Flag unverändert weiter nutzen
 )
 
@@ -42,16 +43,38 @@ func usage() {
 
 Usage:
   gallery -config config.yaml
+  gallery -config config.yaml -config-check
   gallery -version
   gallery -config-dump
   gallery -help
 
 Flags:
   -config         Pfad zur YAML-Konfiguration (default "config.yaml")
+  -config-check   Konfiguration laden und validieren, dann beenden (Exit 0 = ok)
   -version        Version ausgeben und beenden
   -config-dump    vollständige Beispiel-Konfiguration auf stdout
   -help           Kurzhilfe anzeigen
 `)
+}
+
+// loadAndValidate reads the configuration from path and validates it. It is the
+// single entry point shared by normal startup, the -config-check mode and the
+// SIGHUP reload handler so all three enforce identical rules.
+//
+// Parameters:
+//   - path: filesystem path to the YAML configuration.
+//
+// Returns the loaded configuration and a non-nil error if reading or validation
+// fails. Validation errors are wrapped with a "validate:" prefix.
+func loadAndValidate(path string) (config.Config, error) {
+	cfg, err := config.Load(path)
+	if err != nil {
+		return cfg, err
+	}
+	if err := cfg.Validate(); err != nil {
+		return cfg, fmt.Errorf("validate: %w", err)
+	}
+	return cfg, nil
 }
 
 func main() {
@@ -77,21 +100,27 @@ func main() {
 		os.Exit(0)
 	}
 
-	// --content-dump
+	// --config-dump
 	if *flConfigDump {
 		fmt.Fprintln(os.Stdout, config.DefaultConfigYAML())
 		os.Exit(0)
 	}
 
-	// cfgPath := flag.String("config", "config.yaml", "path to config file")
-	// flag.Parse()
+	// --config-check: nur laden und validieren, keinen Server starten.
+	// Exit 0 = gültig, Exit 1 = ungültig/nicht lesbar. Nützlich für CI und
+	// als Vorabprüfung vor einem SIGHUP-Reload.
+	if *flConfigCheck {
+		if _, err := loadAndValidate(*flConfig); err != nil {
+			fmt.Fprintf(os.Stderr, "config check failed (%s): %v\n", *flConfig, err)
+			os.Exit(1)
+		}
+		fmt.Fprintf(os.Stdout, "config OK: %s\n", *flConfig)
+		os.Exit(0)
+	}
 
-	cfg, err := config.Load(*flConfig)
+	cfg, err := loadAndValidate(*flConfig)
 	if err != nil {
 		log.Fatalf("config: %v", err)
-	}
-	if err := cfg.Validate(); err != nil {
-		log.Fatalf("config validate: %v", err)
 	}
 
 	logx.Init(logx.Config{
@@ -171,13 +200,9 @@ func main() {
 		ch := make(chan os.Signal, 1)
 		signal.Notify(ch, syscall.SIGHUP)
 		for range ch {
-			newCfg, err := config.Load(*flConfig)
+			newCfg, err := loadAndValidate(*flConfig)
 			if err != nil {
-				logMain.Errorf("reload: read: %v", err)
-				continue
-			}
-			if err := newCfg.Validate(); err != nil {
-				logMain.Errorf("reload: validate: %v", err)
+				logMain.Errorf("reload: %v", err)
 				continue
 			}
 			web.ApplyRuntimeConfig(newCfg)
