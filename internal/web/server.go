@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"bodsch.me/gallery/internal/albums"
 	"bodsch.me/gallery/internal/config"
 	"bodsch.me/gallery/internal/logx"
 	"bodsch.me/gallery/internal/metrics"
@@ -705,69 +706,27 @@ func (s *Server) render(w http.ResponseWriter, r *http.Request, name string, dat
 // canAccess entscheidet, ob ein Nutzer ein Album ÖFFNEN und dessen Bilder sehen
 // darf.
 //
-// Wichtig: al.Public steuert NUR die Sichtbarkeit in der Übersicht (siehe
-// canList), NICHT den Zugriff. Sobald require_login, allow_users oder
-// require_groups gesetzt sind, ist ein passender Login erforderlich – auch bei
-// public: true. So kann ein Album in der Übersicht erscheinen, sich aber erst
-// nach Login öffnen lassen.
+// Die Regel selbst liegt in internal/albums; hier stand bis vor kurzem eine
+// zweite Kopie davon. Die beiden waren nicht identisch: albums vergleicht
+// Nutzer- und Gruppennamen case-insensitive und sagt das auch, diese Kopie
+// verglich exakt. Gelaufen ist die Kopie, dokumentiert war die andere — wer die
+// Regel in internal/albums gelesen oder geändert hat, hat über Code gesprochen,
+// den niemand aufrief.
+//
+// Praktisch traf das LDAP: ein Verzeichnis liefert Gruppen in der Schreibweise,
+// die dort steht, und "require_groups: [admins]" gegen eine Gruppe "Admins"
+// ergab exakt verglichen keine Schnittmenge. Der Zugriff wurde verweigert,
+// obwohl der Nutzer in der Gruppe war — mit einer Konfiguration, die laut
+// Dokumentation stimmte.
 func canAccess(user string, groups []string, al config.Album) bool {
-	restricted := al.RequireLogin || len(al.AllowUsers) > 0 || len(al.RequireGroups) > 0
-	if !restricted {
-		// keine Beschränkung: öffentliche Alben sind frei zugänglich,
-		// nicht-öffentliche ohne jede Regel bleiben gesperrt.
-		return al.Public
-	}
-	// Ab hier gilt eine Zugriffsbeschränkung → Login nötig.
-	if user == "" {
-		return false
-	}
-	// Whitelist hat Vorrang: ist sie gesetzt, nur explizit erlaubte Nutzer.
-	if len(al.AllowUsers) > 0 {
-		return contains(al.AllowUsers, user)
-	}
-	// Gruppenanforderung: ist sie gesetzt, muss Schnittmenge bestehen.
-	if len(al.RequireGroups) > 0 {
-		return intersects(groups, al.RequireGroups)
-	}
-	// sonst nur Login notwendig.
-	return true
+	return albums.CanAccess(user, groups, al)
 }
 
 // canList entscheidet, ob ein Album in der Übersicht erscheint. Öffentliche
 // Alben werden immer gelistet (auch wenn der Zugriff einen Login erfordert),
 // private Alben nur, wenn der Nutzer sie ohnehin öffnen darf.
 func canList(user string, groups []string, al config.Album) bool {
-	if al.Public {
-		return true
-	}
-	return canAccess(user, groups, al)
-}
-
-// contains testet Mitgliedschaft in einer Slice.
-func contains(xs []string, s string) bool {
-	for _, v := range xs {
-		if v == s {
-			return true
-		}
-	}
-	return false
-}
-
-// intersects prüft Schnittmenge zweier String-Slices.
-func intersects(a, b []string) bool {
-	if len(a) == 0 || len(b) == 0 {
-		return false
-	}
-	set := make(map[string]struct{}, len(a))
-	for _, x := range a {
-		set[x] = struct{}{}
-	}
-	for _, y := range b {
-		if _, ok := set[y]; ok {
-			return true
-		}
-	}
-	return false
+	return albums.CanList(user, groups, al)
 }
 
 // ---- Rate Limiter ----

@@ -207,7 +207,12 @@ func main() {
 			}
 			web.ApplyRuntimeConfig(newCfg)
 			web.ReplaceAlbums(albums.NewRepo(newCfg.Albums))
-			logMain.Infof("reload: applied")
+			// Named rather than "applied": the auth providers are built once in
+			// this function and are not among what a reload rebuilds. An
+			// operator who removes a user from the htpasswd file and sends
+			// SIGHUP reads "applied" and believes the access is gone; it is not,
+			// until the process restarts.
+			logMain.Infof("reload: applied config and albums (auth providers need a restart)")
 		}
 	}()
 
